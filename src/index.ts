@@ -349,9 +349,12 @@ export default function (pi: ExtensionAPI) {
   };
 
   const onCardAction = async (action: CardAction) => {
+    dbg(`cardAction value=${JSON.stringify(action.value)} op=${action.operatorOpenId.slice(0, 8)} owner=${rt?.state.owner?.slice(0, 8)} transport=${!!rt?.transport}`);
     if (!rt?.transport) return;
     if (action.value.action === "stop") {
-      if (rt.state.owner && action.operatorOpenId !== rt.state.owner && !rt.cfg.allowlist.includes(action.operatorOpenId)) return;
+      const denied = !!rt.state.owner && action.operatorOpenId !== rt.state.owner && !rt.cfg.allowlist.includes(action.operatorOpenId);
+      dbg(`stop: denied=${denied} ctx=${!!rt.pendingCommandCtx} idle=${rt.pendingCommandCtx?.isIdle()}`);
+      if (denied) return;
       const ctx = rt.pendingCommandCtx;
       if (ctx && !ctx.isIdle()) {
         ctx.abort();
@@ -705,7 +708,7 @@ export default function (pi: ExtensionAPI) {
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>${DAEMON_ENV}</key><string>1</string>
-    <key>FEISHU_PRO_DAEMON_CWD</key><string>${ctx.cwd}</string>
+    <key>PI_FEISHU_PRO_DEBUG</key><string>1</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -735,6 +738,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=${ctx.cwd}
 Environment=${DAEMON_ENV}=1
+Environment=PI_FEISHU_PRO_DEBUG=1
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/bash -lc 'tail -f /dev/null | exec "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue -e "${entryPath}"'
 Restart=on-failure
