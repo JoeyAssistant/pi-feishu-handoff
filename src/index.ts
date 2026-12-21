@@ -466,6 +466,21 @@ export default function (pi: ExtensionAPI) {
     if (ctx.model) run.model = `${ctx.model.provider}/${ctx.model.id}`;
   };
 
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (!rt || event.messageType !== "user" || !rt.router.hasPendingFeishu()) return;
+    const parts: string[] = [];
+    if (rt.cfg.language.toLowerCase().startsWith("zh")) {
+      parts.push("用户正在通过飞书（手机端）与你对话。请始终用简体中文思考和回复。");
+    } else if (rt.cfg.language) {
+      parts.push(`The user is talking to you through Feishu on a phone. Always think and reply in ${rt.cfg.language}.`);
+    }
+    if (rt.cfg.mobileStyle) {
+      parts.push("回复要适合手机阅读：先给结论，短段落和列表，代码只贴关键片段，避免大段原文。");
+    }
+    if (!parts.length) return;
+    return { systemPrompt: `${event.systemPrompt}\n\n<feishu-mobile>\n${parts.join("\n")}\n</feishu-mobile>` };
+  });
+
   pi.on("agent_start", async (_event, ctx) => {
     if (!rt) return;
     const run = rt.router.beginRun(ctx, (chatId, origin) => footerFor(ctx, chatId, origin));

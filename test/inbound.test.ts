@@ -15,6 +15,8 @@ const config: FeishuConfig = {
   maxElementChars: 28_000,
   showThinking: false,
   autoStart: false,
+  language: "zh-CN",
+  mobileStyle: true,
 };
 
 function msg(overrides: Partial<InboundMessage> = {}): InboundMessage {
