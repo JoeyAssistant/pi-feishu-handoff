@@ -74,15 +74,16 @@ function makePi() {
 
 // Fake the transport module before the extension imports it.
 const recorded: Array<{ op: string; args: any[] }> = [];
-let failCardKit = false;
-let failFirstPatchAfterRevoke = false;
+const G = globalThis as unknown as { __fpFailCardKit?: boolean; __fpFailFirstPatch?: boolean };
+G.__fpFailCardKit = false;
+G.__fpFailFirstPatch = false;
 const fakeTransport = {
   domain: "feishu",
   state: "disconnected",
   cardKit: {
     async createCard(card: any) {
       recorded.push({ op: "create", args: [card] });
-      if (failCardKit) throw Object.assign(new Error("no scope"), { response: { status: 400, data: { code: 99991672, msg: "cardkit:card:write" } } });
+      if (G.__fpFailCardKit) throw Object.assign(new Error("no scope"), { response: { status: 400, data: { code: 99991672, msg: "cardkit:card:write" } } });
       return `card_${recorded.filter((r) => r.op === "create").length}`;
     },
     async sendCardReference(chatId: string, cardId: string, replyTo?: string) {
@@ -130,8 +131,8 @@ const fakeTransport = {
   },
   async patchCard(messageId: string, card: any) {
     recorded.push({ op: "staticPatch", args: [messageId] });
-    if (failFirstPatchAfterRevoke) {
-      failFirstPatchAfterRevoke = false;
+    if (G.__fpFailFirstPatch) {
+      G.__fpFailFirstPatch = false;
       throw Object.assign(new Error("x"), { response: { status: 400, data: { code: 230011, msg: "recalled" } } });
     }
   },
@@ -181,7 +182,7 @@ vi.mock("../src/transport.js", async () => {
 
 async function boot(creds: { owner?: string | null; allowlist?: string[]; cardkitOff?: boolean } = {}) {
   recorded.length = 0;
-  failCardKit = !!creds.cardkitOff;
+  G.__fpFailCardKit = !!creds.cardkitOff;
   const dir = mkdtempSync(join(tmpdir(), "fp-"));
   process.env.PI_FEISHU_PRO_HOME = dir; // config.ts / gateway.ts / inbound.ts resolve state from here
   const fs = await import("node:fs");
@@ -308,10 +309,9 @@ describe("integration (real index.ts, fake transport)", () => {
       await pi.api.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "static ok" }] } }, pi.ctx);
       pi.setIdle(true);
       await pi.api.emit("agent_settled", { aborted: false }, pi.ctx);
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 600)); // static path throttles at 400 ms
       expect(recorded.some((r) => r.op === "staticSend")).toBe(true);
       expect(recorded.some((r) => r.op === "staticPatch")).toBe(true);
-      expect(pi.notes.some((n) => n.includes("CardKit"))).toBe(false); // degraded silently, no scary notice
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

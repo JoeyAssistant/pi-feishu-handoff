@@ -75,8 +75,11 @@ export class RunRouter {
   private active: Run | null = null;
   private nextId = 1;
   private queue: QueueEntry[] = [];
-  private pending: { chatId: string; replyTo?: string; run?: Run } | null = null;
+  /** Handed to pi but not yet started (agent_start not seen). FIFO: pi defers prompts during agent_settled. */
+  private pending: Array<{ chatId: string; replyTo?: string; run?: Run }> = [];
   private draining = false;
+  /** Queue entries parked while disconnected; re-enqueued on reconnect. */
+  parked: Array<Omit<QueueEntry, "run" | "enqueuedAt">> = [];
   /** Chat that receives mirrored terminal runs. */
   boundChatId = "";
   private stopButtonValue: Record<string, unknown> = { action: "stop" };
@@ -86,22 +89,19 @@ export class RunRouter {
     return this.active;
   }
 
+  /** Swap the transport after a reconnect; existing streams keep their (closed) cards. */
+  setTransport(transport: LarkTransport): void {
+    this.deps = { ...this.deps, transport };
+  }
+
   // ── run construction ─────────────────────────────────────────────────────
   private makeRun(origin: Origin, chatId: string, replyTo: string | undefined, footer: FooterData, phase: RunPhase = "starting"): Run {
-    const stream = createStreamSession(this.deps.transport, {
-      ...this.deps.streamOptions,
-      chatId,
-      replyToMessageId: replyTo,
-      footer,
-      stopButton: { value: this.stopButtonValue },
-    });
-    stream.setPhase(phase, phase === "queued" ? {} : undefined);
-    return {
+    const run: Run = {
       id: this.nextId++,
       origin,
       chatId,
       replyToMessageId: replyTo,
-      stream,
+      stream: noopStream(),
       startedAt: Date.now(),
       turns: 0,
       tools: new Map(),
@@ -110,6 +110,18 @@ export class RunRouter {
       thinking: "",
       stopRequested: false,
     };
+    // Only open a card when there is a chat to show it in (and mirroring is allowed for terminal runs).
+    if (chatId && (origin === "feishu" || this.hooks.onTerminalRun?.(run) !== false)) {
+      run.stream = createStreamSession(this.deps.transport, {
+        ...this.deps.streamOptions,
+        chatId,
+        replyToMessageId: replyTo,
+        footer,
+        stopButton: { value: this.stopButtonValue },
+      });
+      run.stream.setPhase(phase, phase === "queued" ? {} : undefined);
+    }
+    return run;
   }
 
   /**
@@ -118,15 +130,23 @@ export class RunRouter {
    * message had been queued, so the queued card becomes the reply card.
    */
   expectFeishuRun(entry: { chatId: string; replyTo?: string; run?: Run }): void {
-    this.pending = { chatId: entry.chatId, replyTo: entry.replyTo, run: entry.run };
+    this.pending.push({ chatId: entry.chatId, replyTo: entry.replyTo, run: entry.run });
+  }
+
+  isPending(run: Run): boolean {
+    return this.pending.some((p) => p.run === run);
+  }
+
+  /** A handed-off prompt never started a run (consumed by an input handler, or send failed). */
+  abandonPending(run: Run): void {
+    this.pending = this.pending.filter((p) => p.run !== run);
   }
 
   /** Called on `agent_start`. */
   beginRun(ctx: ExtensionContext, footerFor: (chatId: string, origin: Origin) => FooterData): Run {
-    const pending = this.pending;
-    this.pending = null;
+    const pending = this.pending.shift();
 
-    if (pending?.run) {
+    if (pending?.run && !pending.run.stream.closed) {
       pending.run.stream.setPhase("starting");
       this.active = pending.run;
       return pending.run;
@@ -137,11 +157,7 @@ export class RunRouter {
       return run;
     }
     // Terminal-originated: mirror to the bound chat if allowed.
-    const chatId = this.boundChatId;
-    const run = this.makeRun("terminal", chatId, undefined, footerFor(chatId, "terminal"));
-    if (!chatId || this.hooks.onTerminalRun?.(run) === false) {
-      run.stream = noopStream();
-    }
+    const run = this.makeRun("terminal", this.boundChatId, undefined, footerFor(this.boundChatId, "terminal"));
     this.active = run;
     return run;
   }
@@ -182,11 +198,18 @@ export class RunRouter {
     return chatId ? this.queue.filter((q) => q.chatId === chatId).length : this.queue.length;
   }
 
-  clearQueue(chatId?: string): QueueEntry[] {
+  clearQueue(chatId?: string, reason = "已从队列移除"): QueueEntry[] {
     const removed = this.queue.filter((q) => !chatId || q.chatId === chatId);
     this.queue = this.queue.filter((q) => removed.indexOf(q) === -1);
-    for (const q of removed) void q.run.stream.finalize("aborted", "已从队列移除");
+    for (const q of removed) void q.run.stream.finalize("aborted", reason);
     return removed;
+  }
+
+  /** Park queue entries (without their cards) so a reconnect can re-enqueue them. */
+  parkQueue(): Array<Omit<QueueEntry, "run" | "enqueuedAt">> {
+    const entries = this.clearQueue(undefined, "连接中断，稍后重试");
+    this.parked.push(...entries.map(({ chatId, text, images, replyTo }) => ({ chatId, text, images, replyTo })));
+    return this.parked;
   }
 
   /** Re-number queued cards after a change. */
@@ -198,25 +221,25 @@ export class RunRouter {
    * Dispatch queued prompts while pi is idle. `send` must call
    * `pi.sendUserMessage()` synchronously. Returns the number dispatched.
    */
-  async drainQueued(ctx: ExtensionContext, send: (entry: QueueEntry) => void): Promise<number> {
-    if (this.draining) return 0;
+  /**
+   * Hand exactly one queued prompt to pi. pi defers `sendUserMessage()` while
+   * the agent_settled handlers run (isIdle() is true but the prompt has not
+   * started), so dispatching more than one here would make them race for the
+   * pending slot. The next settle dispatches the next entry.
+   */
+  drainQueued(ctx: ExtensionContext, send: (entry: QueueEntry) => void): number {
+    if (this.draining || !ctx.isIdle() || this.pending.length > 0) return 0;
+    const entry = this.takeNext();
+    if (!entry) return 0;
     this.draining = true;
-    let dispatched = 0;
     try {
-      while (ctx.isIdle()) {
-        const entry = this.takeNext();
-        if (!entry) break;
-        this.expectFeishuRun(entry);
-        send(entry);
-        dispatched++;
-        this.renumber();
-        // agent_start is emitted asynchronously; wait for pi to register the run.
-        for (let i = 0; i < 50 && ctx.isIdle(); i++) await new Promise((r) => setTimeout(r, 20));
-      }
+      // `send` must call expectFeishuRun(entry) right before pi.sendUserMessage().
+      send(entry);
     } finally {
       this.draining = false;
     }
-    return dispatched;
+    this.renumber();
+    return 1;
   }
 }
 
@@ -225,6 +248,9 @@ function noopStream(): StreamSession {
   return {
     mode: "text",
     messageIds: [],
+    get closed() {
+      return false;
+    },
     ready: p,
     setPhase() {},
     setAnswer() {},

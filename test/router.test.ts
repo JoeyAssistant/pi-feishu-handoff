@@ -144,8 +144,8 @@ describe("RunRouter", () => {
     await router.finishRun(runA, "done");
     idle.value = true;
 
-    await router.drainQueued(ctx, () => {});
-    // drainQueued calls expectFeishuRun for B; simulate agent_start.
+    await router.drainQueued(ctx, (e) => router.expectFeishuRun(e));
+    // simulate agent_start for B.
     idle.value = false;
     const runB2 = router.beginRun(ctx, () => footer);
     expect(runB2).toBe(runB);
@@ -210,22 +210,52 @@ describe("RunRouter", () => {
     expect(cardFinal.size).toBe(2);
   });
 
-  it("drains the queue only while idle and dispatches each entry once", async () => {
+  it("hands exactly one queued entry per settle; pi defers the prompt so isIdle() stays true", () => {
+    const { transport } = fakeTransport();
+    const router = new RunRouter({ transport, streamOptions: { flushIntervalMs: 10, maxElementChars: 28000, showThinking: false } });
+    const a = router.enqueueWithCard({ chatId: "oc_A", text: "1", images, replyTo: "om_1" }, footer);
+    router.enqueueWithCard({ chatId: "oc_A", text: "2", images, replyTo: "om_2" }, footer);
+    const ctx = makeCtx({ value: true }); // pi reports idle during agent_settled
+    const dispatched: string[] = [];
+    expect(router.drainQueued(ctx, (e) => { router.expectFeishuRun(e); dispatched.push(e.text); })).toBe(1);
+    expect(dispatched).toEqual(["1"]);
+    // A second drain while the first prompt is still pending must not dispatch.
+    expect(router.drainQueued(ctx, (e) => { router.expectFeishuRun(e); dispatched.push(e.text); })).toBe(0);
+    // The first prompt starts → its agent_start consumes the pending slot (reusing the queued card).
+    const run = router.beginRun(ctx, (_c, o) => ({ origin: o }));
+    expect(run).toBe(a);
+    expect(run.origin).toBe("feishu");
+    router.finishRun(run, "done");
+    // Next settle dispatches the second.
+    expect(router.drainQueued(ctx, (e) => { router.expectFeishuRun(e); dispatched.push(e.text); })).toBe(1);
+    expect(dispatched).toEqual(["1", "2"]);
+  });
+
+  it("never reuses a stream that was already finalized (watchdog cleared it)", () => {
+    const { transport } = fakeTransport();
+    const router = new RunRouter({ transport, streamOptions: { flushIntervalMs: 10, maxElementChars: 28000, showThinking: false } });
+    const a = router.enqueueWithCard({ chatId: "oc_A", text: "1", images, replyTo: "om_1" }, footer);
+    const ctx = makeCtx({ value: true });
+    router.drainQueued(ctx, (e) => router.expectFeishuRun(e));
+    void a.stream.finalize("done", "consumed");
+    router.abandonPending(a);
+    // A terminal prompt arrives → must be a terminal run, not bound to the dead card.
+    const run = router.beginRun(ctx, (_c, o) => ({ origin: o }));
+    expect(run.origin).toBe("terminal");
+    expect(run.stream).not.toBe(a.stream);
+  });
+
+  it("parkQueue keeps prompts across a disconnect and they can be re-enqueued", async () => {
     const { transport } = fakeTransport();
     const router = new RunRouter({ transport, streamOptions: { flushIntervalMs: 10, maxElementChars: 28000, showThinking: false } });
     router.enqueueWithCard({ chatId: "oc_A", text: "1", images, replyTo: "om_1" }, footer);
     router.enqueueWithCard({ chatId: "oc_A", text: "2", images, replyTo: "om_2" }, footer);
-    const idle = { value: true };
-    const ctx = makeCtx(idle);
-    const dispatched: string[] = [];
-    // pi becomes busy as soon as the first prompt is sent.
-    const n = await router.drainQueued(ctx, (entry) => {
-      dispatched.push(entry.text);
-      idle.value = false;
-    });
-    expect(n).toBe(1);
-    expect(dispatched).toEqual(["1"]);
-    expect(router.queuedCount()).toBe(1);
+    expect(router.parkQueue()).toHaveLength(2);
+    expect(router.queuedCount()).toBe(0);
+    const t2 = fakeTransport().transport;
+    router.setTransport(t2);
+    for (const e of router.parked.splice(0)) router.enqueueWithCard(e, footer);
+    expect(router.queuedCount()).toBe(2);
   });
 });
 

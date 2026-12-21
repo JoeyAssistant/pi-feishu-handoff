@@ -12,7 +12,7 @@
   "bugs": { "url": "https://github.com/JoeyAssistant/pi-feishu-pro/issues" },
   "type": "module",
   "main": "src/index.ts",
-  "files": ["src", "README.md", "README.zh-CN.md", "LICENSE", "CHANGELOG.md"],
+  "files": ["src", "README.md", "README.zh-CN.md", "LICENSE", "CHANGELOG.md", "docs", "scripts"],
   "pi": {
     "extensions": ["./src/index.ts"]
   },

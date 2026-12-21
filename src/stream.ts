@@ -47,6 +47,8 @@ export type StreamMode = "cardkit" | "static" | "text";
 export interface StreamSession {
   readonly mode: StreamMode;
   readonly messageIds: string[];
+  /** True once finalize() has run; later set* calls are no-ops. */
+  readonly closed: boolean;
   /** Resolves once the first card is visible in the chat; rejects if even text could not be prepared. */
   readonly ready: Promise<void>;
   setPhase(phase: RunPhase, strip?: Partial<Omit<StatusStrip, "phase" | "elapsedMs">>): void;
@@ -224,11 +226,12 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
   };
 
   // ── static flush ─────────────────────────────────────────────────────────
+  const STATIC_FLUSH_INTERVAL_MS = 400; // whole-card repaints: keep well under the 5 QPS cap, avoid flicker
   const staticFlush = async (): Promise<void> => {
     const cur = current();
     if (!cur || mode !== "static") return;
     if (!(dirtyAnswer || dirtyStatus || dirtyTools)) return;
-    const wait = STATIC_MIN_INTERVAL_MS - (Date.now() - lastStaticPatch);
+    const wait = STATIC_FLUSH_INTERVAL_MS - (Date.now() - lastStaticPatch);
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     dirtyAnswer = dirtyStatus = dirtyTools = false;
     await transport.patchCard(cur.messageId, buildCard(fullRender()));
@@ -246,6 +249,12 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
       .catch((error: unknown) => {
         const e = classifyError(error);
         if (e.kind === "target_revoked") return;
+        if (e.kind === "not_connected") {
+          // Transport went away (disconnect). finalize() will still try once; nothing to retry here.
+          stopTimers();
+          dirtyAnswer = dirtyStatus = dirtyTools = false;
+          return;
+        }
         if (mode === "cardkit" && ["streaming_closed", "schema", "permission", "card_id_invalid", "unknown"].includes(e.kind)) {
           degrade(`CardKit 更新失败 (${e.kind}: ${e.message})`, "static");
           dirtyAnswer = dirtyStatus = dirtyTools = true;
@@ -345,6 +354,9 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
   const session: StreamSession = {
     get mode() {
       return mode;
+    },
+    get closed() {
+      return closed;
     },
     get messageIds() {
       return [...messageIds];

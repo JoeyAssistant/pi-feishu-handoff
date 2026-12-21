@@ -1,5 +1,7 @@
 # pi-feishu-pro
 
+[中文说明](README.zh-CN.md)
+
 **Feishu (飞书) / Lark as the mobile face of your [pi](https://pi.dev) coding agent.** One brain, two faces: your terminal session and your phone are the same conversation.
 
 > Streamed replies with a live status strip (phase · model · elapsed · tokens), terminal↔phone handoff, 24/7 daemon, images and files in both directions, run-scoped routing that never cross-delivers.

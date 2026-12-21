@@ -81,6 +81,8 @@ export interface CardKit {
 export function createTransport(config: FeishuConfig, events: TransportEvents): LarkTransport {
   const domain = config.domain === "lark" ? Lark.Domain.Lark : Lark.Domain.Feishu;
   let channel: Lark.LarkChannel | null = null;
+  let connecting: Lark.LarkChannel | null = null;
+  let disposeRequested = false;
   let state: ConnectionState = "disconnected";
   let botOpenId = "";
 
@@ -115,6 +117,8 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
     },
     async connect() {
       if (channel && (state === "connected" || state === "connecting")) return;
+      if (connecting) return; // a connect() is already in flight
+      disposeRequested = false;
       setState("connecting");
       const ch = Lark.createLarkChannel({
         appId: config.appId,
@@ -125,8 +129,8 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
         handshakeTimeoutMs: 15_000,
         includeRawEvent: true,
         safety: { chatQueue: { enabled: false }, staleMessageWindowMs: 30 * 60 * 1000 },
-        // We do our own allowlist in inbound.ts; keep the transport permissive.
-        policy: { dmMode: "open", groupAllowlist: [], requireMention: true },
+        // We do our own allowlist + mention gate in inbound.ts; keep the transport permissive.
+        policy: { dmMode: "open", groupAllowlist: [], requireMention: false },
         outbound: { ssrfGuard: true, retry: { maxAttempts: 3, baseDelayMs: 300 } },
       });
       ch.on({
@@ -170,12 +174,19 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
           console.error(`[feishu-pro] channel error ${error.code}: ${error.message}`);
         },
       });
+      connecting = ch;
       try {
         await ch.connect();
       } catch (error) {
+        connecting = null;
         setState("failed", (error as Error).message);
-        channel = null;
         throw classifyError(error);
+      }
+      connecting = null;
+      if (disposeRequested) {
+        // disconnect() was called while the handshake was in flight: do not leak the socket.
+        await ch.disconnect().catch(() => {});
+        throw new FeishuError("not_connected", "connect cancelled");
       }
       channel = ch;
       botOpenId = ch.botIdentity?.openId ?? "";
@@ -189,8 +200,10 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
       setState("connected");
     },
     async disconnect() {
-      const ch = channel;
+      const ch = channel ?? connecting;
       channel = null;
+      connecting = null;
+      disposeRequested = true;
       if (ch) await ch.disconnect().catch(() => {});
       setState("disconnected");
     },
