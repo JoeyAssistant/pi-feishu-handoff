@@ -25,6 +25,7 @@ function makePi() {
     cwd: "/tmp/project",
     model: { provider: "zai", id: "glm-4.6" },
     modelRegistry: { find: () => null },
+    scopedModels: [{ model: { provider: "zai-coding-cn", id: "glm-5.3" } }, { model: { provider: "zai-coding-cn", id: "glm-4.6" } }, { model: { provider: "anthropic", id: "claude-sonnet-4-5" } }],
     sessionManager: { getSessionName: () => "work", getSessionId: () => "abcdef1234", getSessionFile: () => "/tmp/project/s.jsonl" },
     ui: { notify: (m: string) => notes.push(m), setStatus: () => {}, confirm: async () => confirmAnswer },
     isIdle: () => idle,
@@ -38,6 +39,7 @@ function makePi() {
   };
   let confirmAnswer = true;
   const switchedTo: string[] = [];
+  const setModelCalls: unknown[] = [];
   const notes: string[] = [];
   let aborted = false;
   const api: any = {
@@ -62,7 +64,7 @@ function makePi() {
     },
     setSessionName() {},
     getThinkingLevel: () => "medium",
-    setModel: async () => true,
+    setModel: async (m: unknown) => { setModelCalls.push(m); return true; },
     exec: async () => ({ code: 0, stdout: "", stderr: "" }),
     emit(name: string, event: any, c = ctx) {
       return Promise.all((events[name] ?? []).map((h) => h(event, c)));
@@ -75,7 +77,7 @@ function makePi() {
       return aborted;
     },
   };
-  return { api, commands, tools, sent, notes, ctx, events, switchedTo, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get aborted() { return aborted; } };
+  return { api, commands, tools, sent, notes, ctx, events, switchedTo, setModelCalls, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get aborted() { return aborted; } };
 }
 
 // Fake the transport module before the extension imports it.
@@ -416,6 +418,25 @@ describe("integration (real index.ts, fake transport)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
 }, 20_000);
+
+  it("/model lists the catalog and switches by provider/id or bare id", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await inboundHandler!(msg({ text: "/model" }));
+      await new Promise((r) => setTimeout(r, 10));
+      const list = recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n");
+      expect(list).toContain("✅ `zai-coding-cn/glm-5.3`");
+      expect(list).toContain("`anthropic/claude-sonnet-4-5`");
+      await inboundHandler!(msg({ text: "/model claude-sonnet-4-5" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.setModelCalls[0]).toMatchObject({ provider: "anthropic", id: "claude-sonnet-4-5" });
+      await inboundHandler!(msg({ text: "/model glm-4.6" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.setModelCalls[1]).toMatchObject({ provider: "zai-coding-cn", id: "glm-4.6" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("the model can push a file to Feishu via feishu_send_file", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
