@@ -31,6 +31,8 @@ interface PersistedState {
   mirrorChatId: string | null;
   bindingCode: string | null;
   bindingCodeExpiresAt: number | null;
+  /** Session the lock holder was serving last; the other side (TUI ↔ daemon) follows it. */
+  lastSessionFile: string | null;
 }
 
 interface Runtime {
@@ -66,7 +68,7 @@ export default function (pi: ExtensionAPI) {
 
   // ── state persistence ────────────────────────────────────────────────────
   const loadState = (): PersistedState => {
-    const defaults: PersistedState = { owner: null, mirrorChatId: null, bindingCode: null, bindingCodeExpiresAt: null };
+    const defaults: PersistedState = { owner: null, mirrorChatId: null, bindingCode: null, bindingCodeExpiresAt: null, lastSessionFile: null };
     if (!existsSync(STATE_FILE)) return defaults;
     try {
       return { ...defaults, ...(JSON.parse(readFileSync(STATE_FILE, "utf8")) as Partial<PersistedState>) };
@@ -82,6 +84,18 @@ export default function (pi: ExtensionAPI) {
   };
   const setStatus = (ctx: ExtensionContext | null, text: string | undefined) => {
     if (ctx?.mode === "tui") ctx.ui.setStatus("feishu-pro", text);
+  };
+
+  /** Remember which session this process is serving, both in state.json and in the lock record. */
+  const recordSession = (ctx: ExtensionContext | null) => {
+    if (!rt || !ctx) return;
+    const file = ctx.sessionManager.getSessionFile();
+    if (!file) return;
+    if (rt.state.lastSessionFile !== file) {
+      rt.state.lastSessionFile = file;
+      saveState();
+    }
+    rt.lock?.setSession(file);
   };
 
   const authState = (): AuthState => ({
@@ -176,6 +190,7 @@ export default function (pi: ExtensionAPI) {
       throw new ConfigError(`飞书连接失败: ${e.message}`);
     }
     rt.stopLock = acquired.lock.start({ onLost: (reason) => void onLockLost(reason).catch((e: Error) => dbg("onLockLost:", e.message)) });
+    recordSession(ctx);
     saveState();
     cleanupMedia();
     // Re-enqueue prompts that were parked during the disconnect.
@@ -208,29 +223,60 @@ export default function (pi: ExtensionAPI) {
   };
 
   let reclaimTimer: NodeJS.Timeout | null = null;
+  let intent: { steal?: boolean } = {};
+  const intentFile = join(STATE_DIR, "intent.json");
+  const readIntent = () => {
+    try {
+      intent = JSON.parse(readFileSync(intentFile, "utf8"));
+      unlinkSync(intentFile);
+    } catch {
+      intent = {};
+    }
+    return intent;
+  };
+
+  /** Daemon only: after a TUI released the lock, follow the session it was serving. */
   const scheduleReclaim = () => {
-    // Daemon only: after a TUI took the lock, poll until it is free and reconnect.
     if (process.env[DAEMON_ENV] !== "1" || reclaimTimer) return;
     const tick = async () => {
       reclaimTimer = null;
       if (rt?.transport) return;
+      const ctx = rt?.pendingCommandCtx;
+      if (!ctx) return;
+      if (!ctx.isIdle()) {
+        // A Feishu task is still running here; let it settle before switching sessions.
+        reclaimTimer = setTimeout(tick, 5_000);
+        reclaimTimer.unref?.();
+        return;
+      }
       const cfg = rt?.cfg ?? loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
       const holder = readLock(cfg.appId);
-      if (!holder || holder.pid === process.pid) {
-        dbg("reclaim: lock free, reconnecting");
-        const ctx = rt?.pendingCommandCtx;
-        if (ctx) {
-          try {
-            await connect(ctx, { steal: false });
-            notify(ctx, "📱 飞书已重新接管（daemon）", "info");
-            return;
-          } catch (error) {
-            dbg("reclaim connect failed:", (error as Error).message);
-          }
-        }
+      if (holder && holder.pid !== process.pid) {
+        reclaimTimer = setTimeout(tick, 5_000);
+        reclaimTimer.unref?.();
+        return;
       }
-      reclaimTimer = setTimeout(tick, 5_000);
-      reclaimTimer.unref?.();
+      // Re-read state from disk: the TUI (another process) recorded what it served.
+      const onDisk = loadState();
+      if (rt) rt.state.lastSessionFile = onDisk.lastSessionFile ?? rt.state.lastSessionFile;
+      const target = holder?.sessionFile ?? onDisk.lastSessionFile ?? null;
+      const current = ctx.sessionManager.getSessionFile();
+      if (target && target !== current) {
+        dbg(`reclaim: following session ${target}`);
+        // switchSession reloads the runtime from disk (fresh view of what the TUI wrote);
+        // the new instance auto-connects because PI_FEISHU_PRO_DAEMON=1.
+        pi.sendUserMessage("/feishu-follow", { expandPromptTemplates: true });
+        return;
+      }
+      dbg("reclaim: lock free, reconnecting in place");
+      try {
+        await connect(ctx, { steal: false });
+        notify(ctx, "📱 飞书已重新接管（daemon）", "info");
+      } catch (error) {
+        dbg("reclaim connect failed:", (error as Error).message);
+        reclaimTimer = setTimeout(tick, 15_000);
+        reclaimTimer.unref?.();
+      }
     };
     reclaimTimer = setTimeout(tick, 3_000);
     reclaimTimer.unref?.();
@@ -565,6 +611,25 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── terminal commands ────────────────────────────────────────────────────
+  pi.registerCommand("feishu-follow", {
+    description: "内部：切换到飞书侧最后服务的会话（daemon 收回连接时使用）",
+    handler: async (_args, ctx) => {
+      if (!rt) return;
+      const target = rt.state.lastSessionFile ?? readLock(rt.cfg.appId)?.sessionFile;
+      if (!target || target === ctx.sessionManager.getSessionFile()) {
+        await connect(ctx, { steal: false });
+        return;
+      }
+      if (!existsSync(target)) {
+        dbg("feishu-follow: session file gone, reconnecting in place");
+        await connect(ctx, { steal: false });
+        return;
+      }
+      writeJsonAtomic(join(STATE_DIR, "handoff.json"), { wasConnected: true, parked: [], at: Date.now() });
+      await (ctx as unknown as { switchSession: (p: string) => Promise<unknown> }).switchSession(target);
+    },
+  });
+
   pi.registerCommand("feishu", {
     description: "飞书桥接：start / stop / status / send / install / uninstall / reset",
     getArgumentCompletions: (prefix: string) => ["start", "stop", "status", "send", "install", "uninstall", "reset"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
@@ -577,6 +642,21 @@ export default function (pi: ExtensionAPI) {
             return;
           }
           ctx.ui.setStatus("feishu-pro", "飞书连接中…");
+          // Phone → desk: if a daemon is serving another session, offer to continue it here.
+          const cfgNow = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
+          const holder = readLock(cfgNow.appId);
+          const theirs = holder?.role === "rpc" ? holder.sessionFile ?? loadState().lastSessionFile : loadState().lastSessionFile;
+          const mine = ctx.sessionManager.getSessionFile();
+          if (theirs && theirs !== mine && existsSync(theirs) && ctx.mode === "tui") {
+            const label = sessionLabel(theirs);
+            const take = await ctx.ui.confirm("接续飞书会话", `daemon 正在服务会话 ${label}。\n切换到该会话并由终端接管飞书？\n(「否」= 用当前终端会话接管)`);
+            if (take) {
+              writeJsonAtomic(intentFile, { steal: true });
+              writeJsonAtomic(join(STATE_DIR, "handoff.json"), { wasConnected: false, parked: [], at: Date.now() });
+              await (ctx as unknown as { switchSession: (p: string) => Promise<unknown> }).switchSession(theirs);
+              return;
+            }
+          }
           try {
             const result = await connect(ctx, { steal: true });
             if (result.startsWith("busy:")) {
@@ -794,7 +874,11 @@ WantedBy=default.target
   pi.on("session_start", async (event, ctx) => {
     dbg(`session_start reason=${event.reason} mode=${ctx.mode} daemon=${process.env[DAEMON_ENV] ?? "0"}`);
     if (process.env[DAEMON_ENV] === "1") setStatus(ctx, "📱 飞书 daemon");
-    if (rt) rt.pendingCommandCtx = ctx;
+    if (rt) {
+      rt.pendingCommandCtx = ctx;
+      // Holding the lock while switching sessions (/resume, /new): the daemon must follow the new one.
+      if (rt.transport) recordSession(ctx);
+    }
     const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
     const handoffFile = join(STATE_DIR, "handoff.json");
     let handoff: { parked?: unknown[]; wasConnected?: boolean; at?: number } = {};
@@ -806,11 +890,12 @@ WantedBy=default.target
         /* no handoff */
       }
     }
-    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart || !!handoff.wasConnected;
-    dbg(`wantAuto=${wantAuto} handoff=${JSON.stringify(handoff).slice(0, 80)} transport=${rt?.transport?.state ?? "none"}`);
+    const steal = readIntent().steal === true;
+    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart || !!handoff.wasConnected || steal;
+    dbg(`wantAuto=${wantAuto} steal=${steal} handoff=${JSON.stringify(handoff).slice(0, 80)} transport=${rt?.transport?.state ?? "none"}`);
     if (!wantAuto || rt?.transport) return;
     try {
-      await connect(ctx, { steal: false });
+      await connect(ctx, { steal: !!steal });
       dbg(`auto-connect ok role=${rt?.role}`);
       const parked = (handoff.parked as Array<{ chatId: string; text: string; images: ImageAttachment[]; replyTo?: string }> | undefined) ?? [];
       for (const entry of parked) rt!.router.enqueueWithCard(entry, footerFor(ctx, entry.chatId));
@@ -830,6 +915,30 @@ WantedBy=default.target
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
+/** Short human label for a session file: its name if set, else the first user message, else the id. */
+function sessionLabel(path: string): string {
+  try {
+    const text = readFileSync(path, "utf8");
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const e = JSON.parse(line) as { type?: string; name?: string; message?: { role?: string; content?: unknown } };
+        if (e.type === "session_name" && e.name) return `「${e.name}」`;
+        if (e.type === "message" && e.message?.role === "user") {
+          const c = e.message.content;
+          const t = typeof c === "string" ? c : Array.isArray(c) ? (c.find((x) => (x as { type?: string }).type === "text") as { text?: string } | undefined)?.text ?? "" : "";
+          if (t) return `「${t.replace(/\s+/g, " ").slice(0, 30)}」`;
+        }
+      } catch {
+        /* skip */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return path.split("/").pop()?.slice(0, 16) ?? path;
+}
+
 function accumulateUsage(run: Run, usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number }) {
   // message_update fires per delta with cumulative usage for that message; take maxima.
   run.usage.input = Math.max(run.usage.input, usage.input ?? 0);

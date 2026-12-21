@@ -26,12 +26,18 @@ function makePi() {
     model: { provider: "zai", id: "glm-4.6" },
     modelRegistry: { find: () => null },
     sessionManager: { getSessionName: () => "work", getSessionId: () => "abcdef1234", getSessionFile: () => "/tmp/project/s.jsonl" },
-    ui: { notify: (m: string) => notes.push(m), setStatus: () => {}, confirm: async () => true },
+    ui: { notify: (m: string) => notes.push(m), setStatus: () => {}, confirm: async () => confirmAnswer },
     isIdle: () => idle,
     abort: () => {
       aborted = true;
     },
+    switchSession: async (path: string) => {
+      switchedTo.push(path);
+      return { cancelled: false };
+    },
   };
+  let confirmAnswer = true;
+  const switchedTo: string[] = [];
   const notes: string[] = [];
   let aborted = false;
   const api: any = {
@@ -69,7 +75,7 @@ function makePi() {
       return aborted;
     },
   };
-  return { api, commands, tools, sent, notes, ctx, events, setIdle: (v: boolean) => { idle = v; }, get aborted() { return aborted; } };
+  return { api, commands, tools, sent, notes, ctx, events, switchedTo, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get aborted() { return aborted; } };
 }
 
 // Fake the transport module before the extension imports it.
@@ -180,7 +186,7 @@ vi.mock("../src/transport.js", async () => {
 });
 
 
-async function boot(creds: { owner?: string | null; allowlist?: string[]; cardkitOff?: boolean } = {}) {
+async function boot(creds: { owner?: string | null; allowlist?: string[]; cardkitOff?: boolean } = {}, opts: { connect?: boolean } = {}) {
   recorded.length = 0;
   G.__fpFailCardKit = !!creds.cardkitOff;
   const dir = mkdtempSync(join(tmpdir(), "fp-"));
@@ -193,7 +199,7 @@ async function boot(creds: { owner?: string | null; allowlist?: string[]; cardki
   const pi = makePi();
   mod.default(pi.api);
   await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
-  await pi.commands.get("feishu")!.handler("start", pi.ctx);
+  if (opts.connect !== false) await pi.commands.get("feishu")!.handler("start", pi.ctx);
   return { pi, dir };
 }
 
@@ -351,6 +357,65 @@ describe("integration (real index.ts, fake transport)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("phone → desk: /feishu start offers to continue the daemon's session and records the steal intent", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      // Simulate a daemon holding the lock on another session file.
+      const fs = await import("node:fs");
+      const other = join(dir, "other.jsonl");
+      fs.writeFileSync(other, JSON.stringify({ type: "message", message: { role: "user", content: "手机上的对话" } }) + "\n");
+      const { acquireLock } = await import("../src/gateway.js");
+      const holder = acquireLock("cli_0123456789abcdef", { role: "rpc", cwd: "/tmp", sessionFile: other });
+      expect(holder.status).toBe("acquired");
+      // Our own /feishu start must see role=rpc holder → confirm → switchSession(other), not connect.
+      await pi.commands.get("feishu")!.handler("start", pi.ctx);
+      expect(pi.switchedTo).toEqual([other]);
+      const intent = JSON.parse(fs.readFileSync(join(dir, "intent.json"), "utf8"));
+      expect(intent.steal).toBe(true);
+      if (holder.status === "acquired") holder.lock.release();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("desk → phone: daemon follows the last served session via /feishu-follow", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fp-"));
+    process.env.PI_FEISHU_PRO_HOME = dir;
+    process.env.PI_FEISHU_PRO_DAEMON = "1";
+    try {
+      const fs = await import("node:fs");
+      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
+      // The TUI recorded the session it served.
+      fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: "ou_me", mirrorChatId: "oc_HOME", lastSessionFile: join(dir, "tui-session.jsonl") }));
+      fs.writeFileSync(join(dir, "tui-session.jsonl"), "{}\n");
+      vi.resetModules();
+      const mod = await import(`../src/index.ts`);
+      const pi = makePi();
+      pi.ctx.mode = "rpc";
+      pi.ctx.sessionManager.getSessionFile = () => join(dir, "daemon-session.jsonl");
+      mod.default(pi.api);
+      await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
+      // TUI steals the lock → daemon's heartbeat sees the token change → onLockLost → disconnect → reclaim timer.
+      const { acquireLock } = await import("../src/gateway.js");
+      const tui = acquireLock("cli_0123456789abcdef", { role: "tui", cwd: "/tmp", steal: true, sessionFile: join(dir, "tui-session.jsonl") });
+      // What the real TUI does in connect(): records the session it serves.
+      fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: "ou_me", mirrorChatId: "oc_HOME", lastSessionFile: join(dir, "tui-session.jsonl") }));
+      await new Promise((r) => setTimeout(r, 5_800)); // heartbeat 5s
+      expect(fakeTransport.state).toBe("disconnected");
+      // TUI releases; within the reclaim delay (3s) the daemon must invoke /feishu-follow.
+      if (tui.status === "acquired") tui.lock.release();
+      await new Promise((r) => setTimeout(r, 3_800));
+      // /feishu-follow was dispatched as a command (expandPromptTemplates) → our fake records it in sent.
+      expect(pi.sent).toContain("/feishu-follow");
+      await pi.commands.get("feishu-follow")!.handler("", pi.ctx);
+      expect(pi.switchedTo).toEqual([join(dir, "tui-session.jsonl")]);
+    } finally {
+      delete process.env.PI_FEISHU_PRO_DAEMON;
+      rmSync(dir, { recursive: true, force: true });
+    }
+}, 20_000);
 
   it("the model can push a file to Feishu via feishu_send_file", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });

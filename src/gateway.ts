@@ -45,6 +45,8 @@ export interface GatewayLock {
   readonly path: string;
   /** Refresh heartbeat (and connection state). Resolves false when we no longer own the lock. */
   heartbeat(connection?: LockRecord["connection"]): boolean;
+  /** Update the session this holder is serving (kept in the record so the other side can follow it). */
+  setSession(sessionFile: string | null): void;
   /** Release cleanly: remove the record if it is still ours. */
   release(): void;
   /** Start the background heartbeat; returns a stop function. */
@@ -151,6 +153,12 @@ function makeLock(record: LockRecord, path: string): GatewayLock {
       record.heartbeatAt = new Date().toISOString();
       writeAtomic(path, record);
       return true;
+    },
+    setSession(sessionFile) {
+      if (!owns()) return;
+      record.sessionFile = sessionFile;
+      record.heartbeatAt = new Date().toISOString();
+      writeAtomic(path, record);
     },
     release() {
       if (owns()) {
