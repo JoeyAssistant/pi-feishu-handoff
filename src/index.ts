@@ -476,12 +476,16 @@ export default function (pi: ExtensionAPI) {
         }
         case "model": {
           if (!ctx) return await send("当前模式不支持。");
-          if (!args) return await send(`当前模型: \`${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown"}\`\n思考强度: ${pi.getThinkingLevel()}`);
-          const [provider, ...rest] = args.split("/");
-          const model = ctx.modelRegistry.find(provider, rest.join("/"));
-          if (!model) return await send(`找不到模型 ${args}。`);
-          const ok = await pi.setModel(model);
-          return await send(ok ? `🔁 模型已切换为 \`${model.provider}/${model.id}\`` : "❌ 该模型未配置凭证。");
+          const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown";
+          if (!args) {
+            const all = availableModels(ctx);
+            const lines = all.slice(0, 30).map((m) => `${m === current ? "✅" : "•"} \`${m}\``);
+            return await send([`**当前模型** \`${current}\` · thinking ${pi.getThinkingLevel()}`, "", ...lines, all.length > 30 ? `…另有 ${all.length - 30} 个` : "", "", "切换：/model provider/model 或 /model <模型id>"].join("\n"));
+          }
+          const match = resolveModel(ctx, args);
+          if (!match) return await send(`找不到模型 ${args}。用 /model 查看列表。`);
+          const ok = await pi.setModel(match as Parameters<typeof pi.setModel>[0]);
+          return await send(ok ? `🔁 模型已切换为 \`${match.provider}/${match.id}\`（记录在本会话里，终端和 daemon 都生效）` : `❌ \`${match.provider}/${match.id}\` 未配置凭证。`);
         }
         default:
           return await send(`未知命令 /${name}，试试 /help`);
@@ -937,6 +941,40 @@ function sessionLabel(path: string): string {
     /* ignore */
   }
   return path.split("/").pop()?.slice(0, 16) ?? path;
+}
+
+type ModelLike = { provider: string; id: string };
+function catalog(ctx: ExtensionContext): ModelLike[] {
+  const scoped = (ctx as unknown as { scopedModels?: Array<{ model: ModelLike }> }).scopedModels ?? [];
+  if (scoped.length > 0) return scoped.map((s) => s.model);
+  const reg = ctx.modelRegistry as unknown as { getAvailable?: () => ModelLike[]; getAll?: () => ModelLike[] };
+  return (reg.getAvailable?.() ?? reg.getAll?.() ?? []).filter((m) => !!m?.provider && !!m?.id);
+}
+function availableModels(ctx: ExtensionContext): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of catalog(ctx)) {
+    const key = `${m.provider}/${m.id}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(key);
+    }
+  }
+  const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+  return out.sort((a, b) => (a === current ? -1 : b === current ? 1 : a.localeCompare(b)));
+}
+/** Accept `provider/id`, bare `id`, or a prefix of either. */
+function resolveModel(ctx: ExtensionContext, query: string): ModelLike | null {
+  const q = query.trim().replace(/^\//, "");
+  const all = catalog(ctx);
+  if (!all.length) {
+    const [provider, ...rest] = q.split("/");
+    return (ctx.modelRegistry.find(provider, rest.join("/")) as ModelLike | undefined) ?? null;
+  }
+  const exact = all.find((m) => `${m.provider}/${m.id}` === q || m.id === q);
+  if (exact) return exact;
+  const prefix = all.filter((m) => m.id.startsWith(q) || `${m.provider}/${m.id}`.startsWith(q) || m.id.includes(q));
+  return prefix[0] ?? null;
 }
 
 function accumulateUsage(run: Run, usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number }) {
