@@ -66,8 +66,8 @@ describe("buildCard", () => {
   });
 
   it("escapes markdown inside the footer so session names cannot break it", () => {
-    const footer = footerElement({ origin: "terminal", sessionName: "fix_*glob* <x>" });
-    expect((footer as { content: string }).content).toContain(String.raw`fix\_\*glob\_\* \<x\>`);
+    const content = (footerElement({ origin: "terminal", sessionName: "fix_*glob* <x>" }) as { content: string }).content;
+    expect(content).toContain("fix" + "\\_" + "\\*" + "glob" + "\\*" + " " + "\\<x\\>");
   });
 
   it("does not render the stop button once settled", () => {
