@@ -87,7 +87,9 @@ export default function (pi: ExtensionAPI) {
   const authState = (): AuthState => ({
     owner: rt?.state.owner ?? null,
     allowlist: rt?.cfg.allowlist ?? [],
-    bindable: !!rt?.state.bindingCode && (rt.state.bindingCodeExpiresAt ?? 0) > Date.now(),
+    // A new owner may be bound whenever none exists: the first DM sender claims it
+    // (daemon has no terminal to show a code). `/bind <code>` still works after /feishu reset.
+    bindable: rt?.state.owner == null,
   });
 
   const footerFor = (ctx: ExtensionContext | null, _chatId: string, origin: "feishu" | "terminal" = "feishu"): FooterData => ({
