@@ -54,6 +54,16 @@ describe("withRetry", () => {
   });
 });
 
+describe("unwrapActionValue", () => {
+  it("accepts SDK-wrapped, plain and JSON-string button values", async () => {
+    const { unwrapActionValue } = await import("../src/transport.js");
+    expect(unwrapActionValue({ value: { action: "stop" } })).toEqual({ action: "stop" });
+    expect(unwrapActionValue({ action: "stop" })).toEqual({ action: "stop" });
+    expect(unwrapActionValue(JSON.stringify({ value: { action: "stop" } }))).toEqual({ action: "stop" });
+    expect(unwrapActionValue("nope")).toEqual({});
+  });
+});
+
 describe("gateway lock", () => {
   it("acquires, reads back, and refuses a second holder", () => {
     const appId = "cli_0123456789abcdef";

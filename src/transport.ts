@@ -7,7 +7,18 @@
  */
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { createHash } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import { FeishuError, classifyError, ensureOk, withRetry } from "./errors.js";
+import { STATE_DIR } from "./config.js";
+
+const evlog = (...a: unknown[]) => {
+  try {
+    appendFileSync(join(STATE_DIR, "events.log"), `${new Date().toISOString()} ${a.join(" ")}\n`);
+  } catch {
+    /* ignore */
+  }
+};
 import type { FeishuConfig, FeishuDomain } from "./config.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "failed";
@@ -155,13 +166,13 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
           });
         },
         cardAction: (evt) => {
-          if (process.env.PI_FEISHU_PRO_DEBUG) console.error(`[feishu-pro] card action: ${JSON.stringify(evt.action?.value)} from ${evt.operator?.openId?.slice(0, 8)}`);
+          evlog("cardAction", JSON.stringify({ value: evt.action?.value, tag: evt.action?.tag, op: evt.operator?.openId, msg: evt.messageId, chat: evt.chatId }).slice(0, 400));
           void Promise.resolve(
             events.onCardAction?.({
               messageId: evt.messageId,
               chatId: evt.chatId,
               operatorOpenId: evt.operator.openId,
-              value: (evt.action.value ?? {}) as Record<string, unknown>,
+              value: unwrapActionValue(evt.action.value),
             }),
           ).catch((error) => console.error("[feishu-pro] card action handler failed:", error));
         },
@@ -313,12 +324,31 @@ function patchCardFrames(channel: Lark.LarkChannel): boolean {
     const typeHeader = frame?.headers?.find((h) => h.key === "type");
     if (typeHeader?.value === "card") {
       patched++;
+      evlog("cardFrame", JSON.stringify((frame as { payload?: unknown }).payload).slice(0, 600));
       return original({ ...frame, headers: frame.headers!.map((h) => (h.key === "type" ? { ...h, value: "event" } : h)) });
     }
     return original(data);
   };
   (channel as unknown as { __cardFramesPatched?: number }).__cardFramesPatched = patched;
   return true;
+}
+
+/** The SDK wraps button `value` as `{ value: {...} }`; accept both shapes. */
+export function unwrapActionValue(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const inner = (value as { value?: unknown }).value;
+    if (inner && typeof inner === "object" && !Array.isArray(inner)) return inner as Record<string, unknown>;
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === "object") return unwrapActionValue(parsed);
+    } catch {
+      /* not JSON */
+    }
+  }
+  return {};
 }
 
 function makeCardKit(client: () => Lark.Client, api: <T>(op: string, fn: () => Promise<T>) => Promise<T>): CardKit {
