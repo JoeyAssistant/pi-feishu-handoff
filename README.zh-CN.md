@@ -73,6 +73,8 @@ chmod 600 ~/.pi/agent/feishu-pro/credentials.json
 | `cardkit:card:write` | **CardKit 逐字流式**（缺省自动降级为整卡刷新，仍有 streaming_mode 打字机效果） |
 | `im:message.reaction:write` | "正在输入"表情 |
 
+可选：`"feishuPro": { "mirrorTerminal": false }` 关闭终端回复到手机的镜像。
+
 ## 命令
 
 终端里：

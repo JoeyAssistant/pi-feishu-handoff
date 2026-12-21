@@ -176,7 +176,7 @@ export default function (pi: ExtensionAPI) {
       rt.router = Object.assign(rt.router, { hooks: { onTerminalRun: () => !!rt?.router.boundChatId } });
     } else {
       rt.router = new RunRouter({ transport, streamOptions: { flushIntervalMs: cfg.flushIntervalMs, maxElementChars: cfg.maxElementChars, showThinking: cfg.showThinking } }, {
-        onTerminalRun: () => !!rt?.router.boundChatId,
+        onTerminalRun: () => !!rt?.cfg.mirrorTerminal && !!rt.router.boundChatId,
       });
     }
     rt.router.boundChatId = rt.state.mirrorChatId ?? cfg.mirrorChatIds[0] ?? "";

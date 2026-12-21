@@ -75,6 +75,8 @@ Then scopes:
 | `cardkit:card:write` | **streaming** replies (otherwise static-card fallback) |
 | `im:message.reaction:write` | typing indicator |
 
+Optional: `"feishuPro": { "mirrorTerminal": false }` stops mirroring terminal-originated replies to the phone.
+
 ## Commands
 
 In the terminal:
