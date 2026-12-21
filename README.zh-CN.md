@@ -1,0 +1,127 @@
+# pi-feishu-pro
+
+**把飞书变成 [pi](https://pi.dev) 编码 Agent 的移动端脸面。** 一个大脑，两张脸：终端里的会话和手机上的对话是同一段上下文。
+
+> 逐字流式回复 + 实时状态条（阶段 · 模型 · 耗时 · token）· 终端↔手机无缝接力 · 7×24 后台 daemon · 图片/文件双向 · run 级路由，绝不串台。
+
+```
+┌──────────────────────────────── Pi · 回复中 ────────────────────────────────┐
+│ ✍️ 回复中 · zai/glm-4.6 · 12.3s · 1.5k tok (1.2k→340) · 第 3 轮 · 5 次工具  │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ 修复方案如下。竞态出在 `dequeueAndProcess`：聊天 B 在聊天 A 还在下载附件时   │
+│ 就通过了空闲检查……                                                          │
+│                                                                              │
+│ ```ts                                                                         │
+│ const run = router.beginRun(ctx, footerFor);   // origin-bound, not guessed │
+│ ```                                                                           │
+├── 🔧 工具调用 (5) ───────────────────────────────────────────────────────────┤
+│   ✓ `read`  src/runs.ts · 8ms          ✓ `bash` npm test · 1.2s             │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ 📱 来自飞书 · 会话「feishu bridge」 · …/pi-feishu-pro                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 为什么重写一个
+
+我用过现有的 pi 飞书桥（pi-feishu 等），每次都撞同一堵墙：回复串到别的聊天窗口、一次重试后队列就卡死、有人撤回消息整个 pi 进程崩溃。于是我把市面上所有桥都审计了一遍（见 [`docs/research.md`](docs/research.md)），留下好的部分，重写了出问题的部分。
+
+| | pi-feishu-pro | pi-feishu | pi-feishu-bridge | @nsyan/feishu | pi-feishu-link |
+|---|---|---|---|---|---|
+| 回复路由 | **run 级绑定，origin 标签** | 猜"最后一个活跃聊天" | 单会话共享 | 每聊天一个池 | 每聊天 |
+| 结束信号 | `agent_settled` | `agent_end`（重试即卡死） | — | — | — |
+| fire-and-forget 崩溃 | 无（每个 promise 都处理） | 11 处裸调用 | — | — | — |
+| 流式 | CardKit 元素流 → 静态卡 → 纯文本，自动降级 | 整卡 patch，无节流 | CardKit | 整卡 patch | 整卡 patch |
+| 状态条 | 阶段 · 模型 · 耗时 · token · 轮次 · 工具数 | — | 时间线 + 页脚 | 进度卡 | 隐藏 |
+| 终端 ↔ 手机 | 终端任务镜像到绑定聊天 | — | — | 接管 + 镜像 | — |
+| 7×24 在线 | launchd/systemd daemon，网关锁接力 | — | — | launchd/systemd | daemon |
+| 入站图片 | base64 进模型 + 落盘 | 只给路径文本 | ✓ | — | ✓ |
+| 鉴权 | Owner 自动绑定或 6 位码，allowlist | 无 | allowlist | 绑定码 | 首个来电者 |
+| 测试 | 53（路由 / 流式 / 锁 / 错误 / 端到端） | 0 | ✓ | 159 | 252 |
+
+## 安装
+
+```bash
+pi install ./pi-feishu-pro        # 从克隆目录
+# 发布后：pi install npm:pi-feishu-pro
+```
+
+凭证放一个不会进仓库的地方（0600）：
+
+```bash
+mkdir -p ~/.pi/agent/feishu-pro && chmod 700 ~/.pi/agent/feishu-pro
+printf '{"appId":"cli_xxx","appSecret":"xxx"}' > ~/.pi/agent/feishu-pro/credentials.json
+chmod 600 ~/.pi/agent/feishu-pro/credentials.json
+```
+
+或者 `~/.pi/agent/settings.json` → `"feishuPro": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`，或者环境变量 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`。
+
+在任意 pi 会话里：`/feishu start`。在飞书给机器人发一条消息，这个人就是 Owner。完成。
+
+### 飞书应用配置
+
+企业自建应用 → 开启**机器人**能力 → **事件订阅：长连接（WebSocket）** → 订阅 `im.message.receive_v1`（停止按钮需要 `card.action.trigger`）→ 权限：
+
+| 权限 | 用途 |
+|---|---|
+| `im:message`、`im:message:send_as_bot` | 收发消息 |
+| `im:resource` | 下载入站图片 |
+| `im:chat:readonly` | `/status`、群检查 |
+| `cardkit:card:write` | **CardKit 逐字流式**（缺省自动降级为整卡刷新，仍有 streaming_mode 打字机效果） |
+| `im:message.reaction:write` | "正在输入"表情 |
+
+## 命令
+
+终端里：
+
+| 命令 | 作用 |
+|---|---|
+| `/feishu start` | 连接。需要时从 daemon 手里接管锁。无 Owner 时显示绑定码。 |
+| `/feishu status` | 连接、锁持有者、Owner、模型、运行、队列 |
+| `/feishu send [oc_xxx] <markdown>` | 推送内容到绑定的聊天 |
+| `/feishu install` / `uninstall` | 安装/卸载 launchd（macOS）或 systemd user unit（Linux）daemon：`pi --mode rpc --continue -e <扩展>` |
+| `/feishu stop` / `reset` | 断开 / 清除 Owner |
+
+飞书里：
+
+| 命令 | 作用 |
+|---|---|
+| `/help` `/ping` `/status` `/where` | 信息 |
+| `/stop` `/queue` `/clear` | 控制运行与队列 |
+| `/new` `/resume [n\|名称]` `/name <n>` | 会话管理 |
+| `/model [provider/model]` | 模型 |
+
+模型可调用的工具：`feishu_send`（markdown）、`feishu_send_file`（图片/文件）。
+
+## 工作原理
+
+```
+飞书 ──WebSocket──▶ transport.ts ──▶ inbound.ts ──▶ runs.ts ──▶ pi.sendUserMessage()
+                                                 （鉴权/去重/     （run 级       │
+                                                  命令路由）       路由）        ▼
+                                                                              pi agent 事件
+                                                                                    │
+飞书 ◀──CardKit / patch / text── stream.ts ◀──────────────────────────────────┘
+                                 （状态条 / 正文 / 工具 / 页脚；自动降级）
+```
+
+- **run 级路由。** `expectFeishuRun()` 在 `sendUserMessage()` *之前* 调用；`agent_start` 据此创建带 `origin` 的 `Run`。所有出站事件都查 active run。终端发起的 run 以 `💻 来自终端` 徽标镜像到绑定聊天。没有任何猜测。
+- **结束语义。** 队列在 `agent_settled` 时排空，绝不在 `agent_end`，所以自动重试、压缩重试不会把队列卡死。
+- **排队卡片。** pi 忙时来的消息立刻得到一张 `⏳ 排队中 · 前面还有 N 条` 卡片；同一张卡随后变成回复。
+- **流式有底线。** CardKit 元素流（打字机）→ 整卡 patch（≤5 QPS）→ 纯文本。每条路径都有测试。
+- **网关锁。** 每个 appId 只有一条 WebSocket。JSON 锁文件 + 5 秒心跳；持有者死亡或沉默即失去锁；TUI 从 daemon 手里抢锁，TUI 退出后 daemon 3 秒内自动接管。
+- **没有未处理的 rejection。** 飞书错误被分类（`rate_limited`、`target_revoked`、`schema`……），只在有意义时重试。
+
+## 开发
+
+```bash
+npm install
+npm run typecheck && npm test
+npx tsx scripts/probe.ts           # 凭证 / 权限 / WS / CardKit 探针
+npx tsx scripts/install-daemon.ts ~/Workspace   # 直接安装 launchd daemon
+```
+
+目录：`src/index.ts`（接线）· `transport.ts`（Lark SDK）· `inbound.ts`（鉴权 + 命令）· `runs.ts`（路由 + 队列）· `stream.ts`（卡片状态机）· `render.ts`（卡片 JSON）· `gateway.ts`（锁）· `errors.ts` · `config.ts`。
+
+## License
+
+MIT

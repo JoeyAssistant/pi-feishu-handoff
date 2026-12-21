@@ -14,7 +14,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, assertConfigured, loadConfig, maskSecret, STATE_DIR } from "./config.js";
-import { classifyError, FeishuError } from "./errors.js";
+import { classifyError, FeishuError, sleep } from "./errors.js";
 import { acquireLock, describeHolder, formatDuration, readLock, type GatewayLock } from "./gateway.js";
 import { COMMANDS, SeenMessages, decide, renderHelp, writeJsonAtomic, STATE_FILE, type AuthState } from "./inbound.js";
 import { type FooterData, type RunPhase, type ToolEntry } from "./render.js";
@@ -98,7 +98,16 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── connection ───────────────────────────────────────────────────────────
-  const connect = async (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
+  let connecting: Promise<string> | null = null;
+  const connect = (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
+    if (rt?.transport?.state === "connected") return Promise.resolve("already");
+    if (connecting) return connecting; // single-flight: a second /feishu start waits for the first
+    connecting = connectInner(ctx, opts).finally(() => {
+      connecting = null;
+    });
+    return connecting;
+  };
+  const connectInner = async (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
     const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string, appSecret: pi.getFlag("feishu-pro-app-secret") as string, domain: pi.getFlag("feishu-pro-domain") as string } });
     assertConfigured(cfg);
     if (rt?.transport?.state === "connected") return "already";
@@ -144,9 +153,16 @@ export default function (pi: ExtensionAPI) {
       },
     });
     rt.transport = transport;
-    rt.router = new RunRouter({ transport, streamOptions: { flushIntervalMs: cfg.flushIntervalMs, maxElementChars: cfg.maxElementChars, showThinking: cfg.showThinking } }, {
-      onTerminalRun: () => !!rt?.router.boundChatId,
-    });
+    if (prev?.router) {
+      // Same process, reconnect: keep the router so parked prompts survive.
+      rt.router = prev.router;
+      rt.router.setTransport(transport);
+      rt.router = Object.assign(rt.router, { hooks: { onTerminalRun: () => !!rt?.router.boundChatId } });
+    } else {
+      rt.router = new RunRouter({ transport, streamOptions: { flushIntervalMs: cfg.flushIntervalMs, maxElementChars: cfg.maxElementChars, showThinking: cfg.showThinking } }, {
+        onTerminalRun: () => !!rt?.router.boundChatId,
+      });
+    }
     rt.router.boundChatId = rt.state.mirrorChatId ?? cfg.mirrorChatIds[0] ?? "";
 
     try {
@@ -157,16 +173,28 @@ export default function (pi: ExtensionAPI) {
       rt.transport = null;
       throw new ConfigError(`飞书连接失败: ${e.message}`);
     }
-    rt.stopLock = acquired.lock.start({ onLost: (reason) => void onLockLost(reason) });
+    rt.stopLock = acquired.lock.start({ onLost: (reason) => void onLockLost(reason).catch((e: Error) => dbg("onLockLost:", e.message)) });
     saveState();
     cleanupMedia();
+    // Re-enqueue prompts that were parked during the disconnect.
+    const parked = rt.router.parked.splice(0);
+    for (const entry of parked) rt.router.enqueueWithCard(entry, footerFor(ctx, entry.chatId));
+    if (parked.length && ctx?.isIdle()) {
+      rt.router.drainQueued(ctx, handOff(ctx));
+    }
     return "ok";
   };
 
   const disconnect = async (reason: string) => {
     if (!rt) return;
+    dbg("disconnect:", reason);
     rt.stopLock?.();
     rt.stopLock = null;
+    // Close every visible card before the transport goes away, so nothing is left in "回复中".
+    const run = rt.router.activeRun;
+    const queued = rt.router.parkQueue();
+    const tail = run && run.origin === "feishu" ? run.stream.finalize("handoff", `连接已断开：${reason}`) : Promise.resolve();
+    await Promise.race([Promise.allSettled([tail]), sleep(2500)]);
     const t = rt.transport;
     rt.transport = null;
     rt.lock?.release();
@@ -174,7 +202,7 @@ export default function (pi: ExtensionAPI) {
     if (t) await t.disconnect();
     setStatus(rt.pendingCommandCtx, undefined);
     notify(rt.pendingCommandCtx, `飞书已断开 (${reason})`);
-    dbg("disconnected:", reason);
+    void queued;
   };
 
   let reclaimTimer: NodeJS.Timeout | null = null;
@@ -221,11 +249,6 @@ export default function (pi: ExtensionAPI) {
     const transport = rt.transport;
     if (rt.seen.seen(message.messageId)) return;
     rt.seen.add(message.messageId);
-    if (message.chatType === "p2p" && rt.state.mirrorChatId !== message.chatId) {
-      rt.state.mirrorChatId = message.chatId;
-      rt.router.boundChatId = message.chatId;
-      saveState();
-    }
     const botOpenId = (transport as unknown as { botOpenId?: string }).botOpenId ?? "";
 
     const decision = await decide(message, {
@@ -243,8 +266,16 @@ export default function (pi: ExtensionAPI) {
       fetchResource: async (m, index) => fetchImage(transport, m, index),
     });
 
+    // Only authenticated traffic may retarget the mirror chat (never a stranger's DM).
+    const isOwnerTraffic = decision.kind === "accept" || decision.kind === "command" || (decision.kind === "ignore" && rt.state.owner === message.senderId);
+    if (isOwnerTraffic && message.chatType === "p2p" && rt.state.mirrorChatId !== message.chatId) {
+      rt.state.mirrorChatId = message.chatId;
+      rt.router.boundChatId = message.chatId;
+      saveState();
+    }
     switch (decision.kind) {
       case "ignore":
+        if (decision.reason === "resources_unavailable") await transport.sendText(message.chatId, "⚠️ 图片/文件下载失败，请重试。", message.messageId).catch(() => {});
         return;
       case "unauthorized":
         await transport.sendText(message.chatId, "🔒 你不是这台 pi 的 Owner。请让 Owner 在终端执行 /feishu reset 后，再发一条消息即可绑定。", message.messageId).catch(() => {});
@@ -272,21 +303,31 @@ export default function (pi: ExtensionAPI) {
       }
     };
 
-    const run = rt.router.enqueueWithCard({ chatId, text, images, replyTo }, footerFor(ctx, chatId));
-    if (ctx.isIdle() && !rt.router.activeRun) {
-      // Idle: hand to pi right away; the queued card transitions into the reply card.
-      const entry = rt.router.takeNext()!;
-      rt.router.expectFeishuRun(entry);
-      pi.sendUserMessage(images.length ? [{ type: "text", text }, ...images] : text);
-      // If pi did not start a run (e.g. an input handler consumed it), release the card.
-      setTimeout(() => {
-        if (rt && !rt.router.activeRun) {
-          void entry.run.stream.finalize("done", "（已被扩展处理，未产生回复）");
-          removeReaction();
-        }
-      }, 1500).unref?.();
+    rt.router.enqueueWithCard({ chatId, text, images, replyTo }, footerFor(ctx, chatId));
+    if (ctx.isIdle() && !rt.router.activeRun) rt.router.drainQueued(ctx, handOff(ctx, removeReaction));
+    else void run0(rt).stream.ready.then(removeReaction, removeReaction);
+  };
+  const run0 = (r: Runtime) => r.router.peekNext()!.run;
+
+  /** Hand a queue entry to pi; a watchdog finalizes the card if no run ever starts. */
+  const handOff = (ctx: ExtensionContext, removeReaction?: () => void) => (entry: import("./runs.js").QueueEntry) => {
+    rt!.router.expectFeishuRun(entry);
+    try {
+      pi.sendUserMessage(entry.images.length ? [{ type: "text", text: entry.text }, ...entry.images] : entry.text);
+    } catch (error) {
+      dbg("sendUserMessage failed:", (error as Error).message);
+      rt!.router.abandonPending(entry.run);
+      void entry.run.stream.finalize("aborted", `发送失败: ${(error as Error).message}`);
+      removeReaction?.();
+      return;
     }
-    void run.stream.ready.then(removeReaction, removeReaction);
+    setTimeout(() => {
+      if (rt && !rt.router.activeRun && rt.router.isPending(entry.run) && ctx.isIdle()) {
+        rt.router.abandonPending(entry.run);
+        void entry.run.stream.finalize("done", "（输入已被扩展处理，未产生回复）");
+        removeReaction?.();
+      }
+    }, 2500).unref?.();
   };
 
   /** Download an inbound image to base64 for the model (keeps a copy on disk for terminal inspection). */
@@ -361,8 +402,10 @@ export default function (pi: ExtensionAPI) {
         case "new": {
           if (!ctx || !("newSession" in ctx)) return await send("当前模式不支持新建会话。");
           if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop。");
-          const r = await (ctx as unknown as { newSession: (o?: object) => Promise<{ cancelled: boolean }> }).newSession({});
-          return await send(r.cancelled ? "新建会话被取消。" : "🆕 已开启新会话。");
+          // The session switch reloads extensions (new instance, new transport), so ack first.
+          await send("🆕 正在新建会话…");
+          await (ctx as unknown as { newSession: (o?: object) => Promise<{ cancelled: boolean }> }).newSession({});
+          return;
         }
         case "resume": {
           const list = await listSessions(ctx?.cwd ?? rt!.cwd);
@@ -371,8 +414,9 @@ export default function (pi: ExtensionAPI) {
           if (!target) return await send("找不到该会话。");
           if (!ctx || !("switchSession" in ctx)) return await send("当前模式不支持切换会话。");
           if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop。");
-          const r = await (ctx as unknown as { switchSession: (p: string) => Promise<{ cancelled: boolean }> }).switchSession(target.path);
-          return await send(r.cancelled ? "切换被取消。" : `↪️ 已切换到「${target.name ?? target.id.slice(0, 8)}」`);
+          await send(`↪️ 正在切换到「${target.name ?? target.id.slice(0, 8)}」…`);
+          await (ctx as unknown as { switchSession: (p: string) => Promise<{ cancelled: boolean }> }).switchSession(target.path);
+          return;
         }
         case "name": {
           if (!args) return await send("用法: /name <名称>");
@@ -398,11 +442,12 @@ export default function (pi: ExtensionAPI) {
   };
 
   const renderStatus = (ctx: ExtensionContext | null) => {
-    const t = rt!.transport!;
-    const run = rt!.router.activeRun;
+    if (!rt?.transport) return "📱 飞书未连接。请在终端执行 /feishu start。";
+    const t = rt.transport;
+    const run = rt.router.activeRun;
     const lines = [
       "**📱 pi-feishu-pro 状态**",
-      `- 连接: ${t.state} (${rt!.cfg.domain})`,
+      `- 连接: ${t.state} (${rt.cfg.domain})`,
       `- 持有者: ${rt!.role === "tui" ? "终端 pi" : "后台 daemon"} · pid ${process.pid}`,
       `- 模型: \`${ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown"}\` · thinking ${pi.getThinkingLevel()}`,
       `- 运行: ${run ? `${run.origin === "feishu" ? "飞书发起" : "终端发起"} · 第 ${run.turns} 轮 · 已 ${formatDuration(Date.now() - run.startedAt)}` : ctx?.isIdle() === false ? "忙碌" : "空闲"}`,
@@ -484,18 +529,19 @@ export default function (pi: ExtensionAPI) {
     if (run) {
       const phase: RunPhase = event.aborted ? "aborted" : run.errorMessage ? "error" : "done";
       run.stream.setPhase(phase, { model: run.model, tokens: run.usage, turns: run.turns });
-      await rt.router.finishRun(run, phase, run.errorMessage);
-      const id = run.replyToMessageId ? rt.reactionByMessage.get(run.replyToMessageId) : undefined;
-      if (id && run.replyToMessageId) {
-        rt.reactionByMessage.delete(run.replyToMessageId);
-        await rt.transport?.removeReaction(run.replyToMessageId, id).catch(() => {});
-      }
+      // finalize() never throws; do not block pi's settle path on network I/O.
+      void rt.router.finishRun(run, phase, run.errorMessage).then(async () => {
+        const key = run.replyToMessageId;
+        const id = key ? rt?.reactionByMessage.get(key) : undefined;
+        if (id && key && rt) {
+          rt.reactionByMessage.delete(key);
+          await rt.transport?.removeReaction(key, id).catch(() => {});
+        }
+      });
     }
     setStatus(ctx, rt.transport ? "📱 飞书已连接" : undefined);
-    // Drain queued Feishu prompts now that pi is idle.
-    await rt.router.drainQueued(ctx, (entry) => {
-      pi.sendUserMessage(entry.images.length ? [{ type: "text", text: entry.text }, ...entry.images] : entry.text);
-    });
+    // Hand the next queued Feishu prompt to pi (exactly one; see RunRouter.drainQueued).
+    if (rt.transport) rt.router.drainQueued(ctx, handOff(ctx));
   });
 
   // ── terminal commands ────────────────────────────────────────────────────
@@ -727,19 +773,28 @@ WantedBy=default.target
   pi.on("session_start", async (event, ctx) => {
     dbg(`session_start reason=${event.reason} mode=${ctx.mode} daemon=${process.env[DAEMON_ENV] ?? "0"}`);
     if (process.env[DAEMON_ENV] === "1") setStatus(ctx, "📱 飞书 daemon");
-    const previous = rt;
-    if (previous) {
-      previous.pendingCommandCtx = ctx;
-      previous.router.boundChatId = previous.state.mirrorChatId ?? previous.cfg.mirrorChatIds[0] ?? "";
-      if (event.reason === "resume" || event.reason === "new") void announceSession(ctx, event.reason);
-    }
+    if (rt) rt.pendingCommandCtx = ctx;
     const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
-    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart;
-    dbg(`wantAuto=${wantAuto} transport=${rt?.transport?.state ?? "none"}`);
+    const handoffFile = join(STATE_DIR, "handoff.json");
+    let handoff: { parked?: unknown[]; wasConnected?: boolean; at?: number } = {};
+    if (event.reason === "new" || event.reason === "resume") {
+      try {
+        handoff = JSON.parse(readFileSync(handoffFile, "utf8"));
+        unlinkSync(handoffFile);
+      } catch {
+        /* no handoff */
+      }
+    }
+    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart || !!handoff.wasConnected;
+    dbg(`wantAuto=${wantAuto} handoff=${JSON.stringify(handoff).slice(0, 80)} transport=${rt?.transport?.state ?? "none"}`);
     if (!wantAuto || rt?.transport) return;
     try {
       await connect(ctx, { steal: false });
       dbg(`auto-connect ok role=${rt?.role}`);
+      const parked = (handoff.parked as Array<{ chatId: string; text: string; images: ImageAttachment[]; replyTo?: string }> | undefined) ?? [];
+      for (const entry of parked) rt!.router.enqueueWithCard(entry, footerFor(ctx, entry.chatId));
+      if (parked.length && ctx.isIdle()) rt!.router.drainQueued(ctx, handOff(ctx));
+      if (event.reason === "new" || event.reason === "resume") void announceSession(ctx, event.reason).catch(() => {});
     } catch (error) {
       dbg("connect failed:", (error as Error).message);
       notify(ctx, (error as Error).message, "error");

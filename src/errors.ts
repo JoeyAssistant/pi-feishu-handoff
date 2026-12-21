@@ -77,7 +77,7 @@ export function classifyError(error: unknown): FeishuError {
 }
 
 export function isRetriable(kind: FeishuErrorKind): boolean {
-  return kind === "rate_limited" || kind === "transient" || kind === "element_unavailable" || kind === "card_id_invalid" || kind === "not_connected";
+  return kind === "rate_limited" || kind === "transient" || kind === "element_unavailable" || kind === "card_id_invalid";
 }
 
 /** Normalize an HTTP-200-with-code≠0 response body into a throw. */
