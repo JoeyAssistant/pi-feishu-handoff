@@ -59,7 +59,11 @@ chmod 600 ~/.pi/agent/feishu-pro/credentials.json
 
 ### 飞书应用配置
 
-企业自建应用 → 开启**机器人**能力 → **事件订阅：长连接（WebSocket）** → 订阅 `im.message.receive_v1`（停止按钮需要 `card.action.trigger`）→ 权限：
+企业自建应用 → 开启**机器人**能力 → **事件与回调 → 使用长连接接收**：
+- **事件配置**：订阅 `im.message.receive_v1`
+- **回调配置**：订阅方式选长连接，添加卡片回调 `card.action.trigger`（⏹ 停止按钮需要；不配会提示"该应用尚未配置回调"）
+
+然后权限：
 
 | 权限 | 用途 |
 |---|---|

@@ -61,7 +61,11 @@ In any pi session: `/feishu start`. Message the bot once from Feishu; that perso
 
 ### Feishu app setup
 
-Self-built app → **Bot** capability on → **Event subscriptions: long connection (WebSocket)** → subscribe `im.message.receive_v1` (and `card.action.trigger` for the stop button) → scopes:
+Self-built app → **Bot** capability on → **Events & callbacks → long connection (WebSocket)**:
+- **事件配置**: subscribe `im.message.receive_v1`
+- **回调配置**: subscribe via long connection and add the card callback `card.action.trigger` (needed for the ⏹ stop button; without it Feishu says "该应用尚未配置回调")
+
+Then scopes:
 
 | Scope | Needed for |
 |---|---|
