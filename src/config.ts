@@ -34,6 +34,8 @@ export interface FeishuConfig {
   showThinking: boolean;
   /** Auto-connect when a TUI session starts (daemon always auto-connects). */
   autoStart: boolean;
+  /** Mirror terminal-originated replies to the bound Feishu chat (💻 来自终端). Default true. */
+  mirrorTerminal: boolean;
   /** Reply language for Feishu-originated prompts (empty = no instruction). Default "zh-CN". */
   language: string;
   /** Mobile-friendly brevity instruction for Feishu-originated prompts. */
@@ -162,6 +164,7 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
     maxElementChars: clamp(merged.maxElementChars ?? merged.max_element_chars, 28_000, 1000, 30_000),
     showThinking: asBool(merged.showThinking ?? merged.show_thinking, false),
     autoStart: asBool(merged.autoStart ?? merged.auto_start, false),
+    mirrorTerminal: asBool(merged.mirrorTerminal ?? merged.mirror_terminal, true),
     language: typeof merged.language === "string" ? merged.language.trim() : "zh-CN",
     mobileStyle: asBool(merged.mobileStyle ?? merged.mobile_style, true),
   };

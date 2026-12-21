@@ -17,6 +17,7 @@ const config: FeishuConfig = {
   autoStart: false,
   language: "zh-CN",
   mobileStyle: true,
+  mirrorTerminal: true,
 };
 
 function msg(overrides: Partial<InboundMessage> = {}): InboundMessage {
