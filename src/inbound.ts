@@ -87,7 +87,7 @@ export function decide(message: InboundMessage, deps: InboundDeps): Decision | P
   const command = parseCommand(message.text);
 
   if (!allowed) {
-    // Unbound bot: first person to say /bind <code> or to message us becomes owner (if bindable).
+    // Unbound bot: the first person who DMs us becomes owner; /bind <code> is the explicit alternative.
     if (auth.owner === null && auth.bindable && command?.name === "bind") {
       return { kind: "command", name: "bind", args: command.args, replyTo: message.messageId };
     }

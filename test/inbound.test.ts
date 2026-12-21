@@ -78,11 +78,18 @@ describe("decide", () => {
     expect(await decide(msg({ createTime: Date.now() - 31 * 60 * 1000 }), deps({}))).toMatchObject({ kind: "ignore", reason: "stale" });
   });
 
-  it("auto-binds the first DM sender as owner when bindable", async () => {
+  it("auto-binds the first DM sender as owner when no owner exists (daemon has no binding code)", async () => {
     const d = deps({ owner: null, bindable: true });
     const decision = await decide(msg(), d);
     expect(decision).toMatchObject({ kind: "accept" });
     expect(d.authState.owner).toBe("ou_alice");
+  });
+
+  it("never auto-binds in a group chat", async () => {
+    const d = deps({ owner: null, bindable: true });
+    const decision = await decide(msg({ chatType: "group", mentionedBot: true }), d);
+    expect(decision).toMatchObject({ kind: "unauthorized" });
+    expect(d.authState.owner).toBeNull();
   });
 
   it("rejects strangers once an owner exists", async () => {
