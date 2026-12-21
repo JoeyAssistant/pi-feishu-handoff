@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0 — 2026-12-21
+
+First release.
+
+- Feishu WebSocket bridge with run-scoped reply routing (no cross-delivery), `agent_settled`-based queue drain, and zero unguarded promises.
+- Streaming replies: CardKit element streaming with live status strip (phase · model · elapsed · tokens · turns · tools), collapsible tool timeline, source badge; auto-degrades to static card and then plain text.
+- Queue cards: a busy pi shows `⏳ 排队中 · 前面还有 N 条` immediately; the card becomes the reply.
+- Terminal ↔ phone handoff: terminal-originated runs are mirrored to the bound chat; `/feishu start` steals the gateway lock from the daemon and the daemon takes it back on exit.
+- 24/7 daemon: `/feishu install` writes a launchd (macOS) or systemd user unit (Linux) running `pi --mode rpc --continue`.
+- Inbound images to the model (base64) with a copy on disk; `feishu_send` / `feishu_send_file` tools for outbound.
+- Owner binding (auto-bind first DM or 6-digit code) + allowlist; group mention gate.
+- Feishu commands: `/help /ping /status /where /stop /queue /clear /new /resume /name /model`.
+- 42 tests: routing, queue, streaming state machine, gateway lock, error taxonomy, inbound decisions.

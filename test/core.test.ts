@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import { classifyError, FeishuError, isRetriable, withRetry } from "../src/errors.js";
+import { acquireLock, isStale, lockPath, readLock, type LockRecord } from "../src/gateway.js";
+
+describe("classifyError", () => {
+  it("extracts Feishu codes from AxiosError-like shapes", () => {
+    const axiosLike = Object.assign(new Error("Request failed"), { code: "ERR_BAD_REQUEST", response: { status: 400, data: { code: 230011, msg: "msg recalled" } } });
+    expect(classifyError(axiosLike)).toMatchObject({ kind: "target_revoked", code: 230011, httpStatus: 400 });
+    expect(classifyError(axiosLike).message).toContain("msg recalled");
+  });
+  it("classifies rate limits, transient, schema and cardkit kinds", () => {
+    expect(classifyError({ response: { status: 429, data: { code: 99991400 } }, headers: {} }).kind).toBe("rate_limited");
+    expect(classifyError({ response: { status: 503, data: { code: 99991663 } } }).kind).toBe("transient");
+    expect(classifyError({ response: { status: 503, data: { code: 99991400 } } }).kind).toBe("rate_limited");
+    expect(classifyError({ code: 11311, message: "schema" }).kind).toBe("schema");
+    expect(classifyError({ code: 300309, message: "closed" }).kind).toBe("streaming_closed");
+    expect(classifyError({ code: 11310, message: "cardid is invalid" }).kind).toBe("card_id_invalid");
+    expect(classifyError({ code: 11310, message: "element exceeds the limit" }).kind).toBe("schema");
+    expect(classifyError(Object.assign(new Error("x"), { code: "ECONNRESET" })).kind).toBe("transient");
+  });
+  it("knows what to retry", () => {
+    expect(isRetriable("rate_limited")).toBe(true);
+    expect(isRetriable("target_revoked")).toBe(false);
+    expect(isRetriable("schema")).toBe(false);
+  });
+});
+
+describe("withRetry", () => {
+  it("retries retriable errors with backoff and gives up after N attempts", async () => {
+    let attempts = 0;
+    await expect(
+      withRetry(
+        async () => {
+          attempts++;
+          throw new FeishuError("transient", "boom");
+        },
+        { retries: 2, baseDelayMs: 1 },
+      ),
+    ).rejects.toMatchObject({ kind: "transient" });
+    expect(attempts).toBe(3);
+  });
+  it("does not retry non-retriable errors", async () => {
+    let attempts = 0;
+    await expect(
+      withRetry(
+        async () => {
+          attempts++;
+          throw new FeishuError("target_revoked", "nope");
+        },
+        { retries: 3, baseDelayMs: 1 },
+      ),
+    ).rejects.toMatchObject({ kind: "target_revoked" });
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("gateway lock", () => {
+  it("acquires, reads back, and refuses a second holder", () => {
+    const appId = "cli_0123456789abcdef";
+    const a = acquireLock(appId, { role: "tui", cwd: "/tmp/a" });
+    expect(a.status).toBe("acquired");
+    const b = acquireLock(appId, { role: "rpc", cwd: "/tmp/b" });
+    expect(b.status).toBe("busy");
+    if (a.status === "acquired") {
+      expect(readLock(appId)?.token).toBe(a.lock.record.token);
+      a.lock.release();
+    }
+    expect(readLock(appId)).toBeNull();
+  });
+  it("steal rewrites the token so the previous holder loses on next heartbeat", () => {
+    const appId = "cli_0123456789abcdef";
+    const a = acquireLock(appId, { role: "rpc", cwd: "/tmp/a" });
+    const b = acquireLock(appId, { role: "tui", cwd: "/tmp/b", steal: true });
+    expect(b.status).toBe("acquired");
+    if (a.status === "acquired") {
+      expect(a.lock.heartbeat()).toBe(false);
+      a.lock.release(); // no-op since not ours anymore
+      expect(readLock(appId)).toBeTruthy();
+    }
+    if (b.status === "acquired") b.lock.release();
+    expect(lockPath(appId)).toContain(appId);
+  });
+  it("treats dead pids and old heartbeats as stale", () => {
+    const base: LockRecord = { appId: "x", pid: process.pid, token: "t", role: "tui", cwd: "/", sessionFile: null, startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), connection: "connected" };
+    expect(isStale(base)).toBe(false);
+    expect(isStale({ ...base, pid: 999_999 })).toBe(true);
+    expect(isStale({ ...base, heartbeatAt: new Date(Date.now() - 60_000).toISOString() })).toBe(true);
+  });
+});

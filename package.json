@@ -1,0 +1,40 @@
+{
+  "name": "pi-feishu-pro",
+  "version": "0.1.0",
+  "description": "Feishu/Lark as the mobile face of your pi coding agent: CardKit streaming replies with live status (model · elapsed · tokens), terminal↔phone handoff, 24/7 daemon, image/file support.",
+  "license": "MIT",
+  "keywords": ["pi-package", "pi", "pi-extension", "feishu", "lark", "cardkit", "bot", "chat-bridge", "mobile"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JoeyAssistant/pi-feishu-pro.git"
+  },
+  "homepage": "https://github.com/JoeyAssistant/pi-feishu-pro",
+  "bugs": { "url": "https://github.com/JoeyAssistant/pi-feishu-pro/issues" },
+  "type": "module",
+  "main": "src/index.ts",
+  "files": ["src", "README.md", "README.zh-CN.md", "LICENSE", "CHANGELOG.md"],
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.78.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": { "optional": true }
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.0.0",
+    "typebox": "^1.0.0"
+  }
+}
