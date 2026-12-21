@@ -155,6 +155,7 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
           });
         },
         cardAction: (evt) => {
+          if (process.env.PI_FEISHU_PRO_DEBUG) console.error(`[feishu-pro] card action: ${JSON.stringify(evt.action?.value)} from ${evt.operator?.openId?.slice(0, 8)}`);
           void Promise.resolve(
             events.onCardAction?.({
               messageId: evt.messageId,
@@ -189,6 +190,7 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
         throw new FeishuError("not_connected", "connect cancelled");
       }
       channel = ch;
+      patchCardFrames(ch);
       botOpenId = ch.botIdentity?.openId ?? "";
       if (!botOpenId) {
         try {
@@ -293,6 +295,30 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
     },
     cardKit: makeCardKit(() => client(), api),
   };
+}
+
+/**
+ * SDK ≤1.78: `WSClient.handleEventData` drops frames whose header type is
+ * "card", so `card.action.trigger` never reaches the dispatcher that
+ * `createLarkChannel` registers. Rewrite the header type to "event" on the
+ * way in. Guarded: if the SDK fixes this, the patch is a no-op.
+ */
+function patchCardFrames(channel: Lark.LarkChannel): boolean {
+  const ws = (channel as unknown as { rawWsClient?: { handleEventData?: (data: unknown) => Promise<unknown> } }).rawWsClient;
+  if (!ws || typeof ws.handleEventData !== "function") return false;
+  const original = ws.handleEventData.bind(ws);
+  let patched = 0;
+  ws.handleEventData = (data: unknown) => {
+    const frame = data as { headers?: Array<{ key: string; value: string }> };
+    const typeHeader = frame?.headers?.find((h) => h.key === "type");
+    if (typeHeader?.value === "card") {
+      patched++;
+      return original({ ...frame, headers: frame.headers!.map((h) => (h.key === "type" ? { ...h, value: "event" } : h)) });
+    }
+    return original(data);
+  };
+  (channel as unknown as { __cardFramesPatched?: number }).__cardFramesPatched = patched;
+  return true;
 }
 
 function makeCardKit(client: () => Lark.Client, api: <T>(op: string, fn: () => Promise<T>) => Promise<T>): CardKit {
