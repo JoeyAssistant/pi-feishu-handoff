@@ -36,11 +36,12 @@ export interface FeishuConfig {
   autoStart: boolean;
 }
 
-export const STATE_DIR = join(homedir(), ".pi", "agent", "feishu-pro");
+/** State root. Override with PI_FEISHU_PRO_HOME for tests or multiple instances. */
+export const STATE_DIR = process.env.PI_FEISHU_PRO_HOME || join(homedir(), ".pi", "agent", "feishu-pro");
 export const CREDENTIALS_FILE = join(STATE_DIR, "credentials.json");
 export const APP_ID_RE = /^cli_[0-9a-fA-F]{16}$/;
 
-const GLOBAL_SETTINGS = join(homedir(), ".pi", "agent", "settings.json");
+const GLOBAL_SETTINGS = process.env.PI_FEISHU_PRO_HOME ? join(process.env.PI_FEISHU_PRO_HOME, "settings.json") : join(homedir(), ".pi", "agent", "settings.json");
 
 type RawSettings = Record<string, unknown>;
 

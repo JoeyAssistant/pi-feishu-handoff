@@ -81,8 +81,8 @@ export default function (pi: ExtensionAPI) {
     bindable: !!rt?.state.bindingCode && (rt.state.bindingCodeExpiresAt ?? 0) > Date.now(),
   });
 
-  const footerFor = (ctx: ExtensionContext | null, chatId: string): FooterData => ({
-    origin: ctx && rt?.router.activeRun?.origin === "terminal" ? "terminal" : "feishu",
+  const footerFor = (ctx: ExtensionContext | null, _chatId: string, origin: "feishu" | "terminal" = "feishu"): FooterData => ({
+    origin,
     sessionName: ctx?.sessionManager.getSessionName() ?? undefined,
     sessionLabel: ctx?.sessionManager.getSessionId().slice(0, 8),
     cwd: ctx?.cwd,
@@ -379,7 +379,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_start", async (_event, ctx) => {
     if (!rt) return;
-    const run = rt.router.beginRun(ctx, (chatId) => footerFor(ctx, chatId));
+    const run = rt.router.beginRun(ctx, (chatId, origin) => footerFor(ctx, chatId, origin));
     updateModel(ctx, run);
     run.stream.setPhase("starting", { model: run.model });
     setStatus(ctx, run.origin === "feishu" ? "📱 飞书任务进行中" : "📱 终端任务 · 镜像到飞书");
@@ -701,7 +701,7 @@ function summarizeTool(name: string, args: unknown): string {
 }
 
 function sniffImageMime(buf: Buffer): string {
-  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (buf.length >= 4 && buf.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) return "image/png";
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8) return "image/jpeg";
   if (buf.length >= 12 && buf.subarray(0, 4).toString() === "RIFF" && buf.subarray(8, 12).toString() === "WEBP") return "image/webp";
   if (buf.length >= 6 && /^GIF8/.test(buf.subarray(0, 4).toString())) return "image/gif";

@@ -161,7 +161,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
     }
     const state: CardState = { cardId, messageId, sequence: 0, start: 0 };
     remember(state);
-    schedule(); // paint queued/status text that accumulated before the card existed
+    void flush(); // paint queued/status text that accumulated before the card existed, right away
     return state;
   };
 
@@ -179,7 +179,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
     const state: CardState = { cardId: "", messageId, sequence: 0, start: 0 };
     remember(state);
     dirtyStatus = true;
-    schedule();
+    void flush();
     return state;
   };
 

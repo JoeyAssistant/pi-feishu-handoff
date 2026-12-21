@@ -1,0 +1,345 @@
+/**
+ * Integration harness: loads the real extension entry against a fake
+ * `ExtensionAPI`, a fake Lark transport (recorded HTTP) and a fake pi event
+ * bus, then replays the scenarios that bit the old plugin.
+ *
+ * Run: npx vitest run test/integration.test.ts
+ */
+import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+type Handler = (event: any, ctx: any) => any;
+type Events = Record<string, Handler[]>;
+
+function makePi() {
+  const events: Events = {};
+  const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+  const tools = new Map<string, any>();
+  const sent: any[] = [];
+  let idle = true;
+  const ctx: any = {
+    hasUI: true,
+    mode: "tui",
+    cwd: "/tmp/project",
+    model: { provider: "zai", id: "glm-4.6" },
+    modelRegistry: { find: () => null },
+    sessionManager: { getSessionName: () => "work", getSessionId: () => "abcdef1234", getSessionFile: () => "/tmp/project/s.jsonl" },
+    ui: { notify: (m: string) => notes.push(m), setStatus: () => {}, confirm: async () => true },
+    isIdle: () => idle,
+    abort: () => {
+      aborted = true;
+    },
+  };
+  const notes: string[] = [];
+  let aborted = false;
+  const api: any = {
+    on(name: string, h: Handler) {
+      (events[name] ??= []).push(h);
+    },
+    registerCommand(name: string, def: any) {
+      commands.set(name, def);
+    },
+    registerTool(def: any) {
+      tools.set(def.name, def);
+    },
+    registerFlag() {},
+    getFlag() {
+      return "";
+    },
+    sendUserMessage(content: any, _opts?: any) {
+      sent.push(content);
+      // Real pi emits agent_start asynchronously; emulate that.
+      idle = false;
+      setTimeout(() => api.emit("agent_start", {}, ctx), 0);
+    },
+    setSessionName() {},
+    getThinkingLevel: () => "medium",
+    setModel: async () => true,
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    emit(name: string, event: any, c = ctx) {
+      return Promise.all((events[name] ?? []).map((h) => h(event, c)));
+    },
+    // test helpers
+    _setIdle(v: boolean) {
+      idle = v;
+    },
+    get _aborted() {
+      return aborted;
+    },
+  };
+  return { api, commands, tools, sent, notes, ctx, events, setIdle: (v: boolean) => { idle = v; }, get aborted() { return aborted; } };
+}
+
+// Fake the transport module before the extension imports it.
+const recorded: Array<{ op: string; args: any[] }> = [];
+let failCardKit = false;
+let failFirstPatchAfterRevoke = false;
+const fakeTransport = {
+  domain: "feishu",
+  state: "disconnected",
+  cardKit: {
+    async createCard(card: any) {
+      recorded.push({ op: "create", args: [card] });
+      if (failCardKit) throw Object.assign(new Error("no scope"), { response: { status: 400, data: { code: 99991672, msg: "cardkit:card:write" } } });
+      return `card_${recorded.filter((r) => r.op === "create").length}`;
+    },
+    async sendCardReference(chatId: string, cardId: string, replyTo?: string) {
+      recorded.push({ op: "send", args: [chatId, cardId, replyTo] });
+      return `msg_${cardId}`;
+    },
+    async updateElement(cardId: string, el: string, content: string, seq: number) {
+      recorded.push({ op: "content", args: [cardId, el, content, seq] });
+    },
+    async patchElement(cardId: string, el: string, partial: any, seq: number) {
+      recorded.push({ op: "patch", args: [cardId, el, partial, seq] });
+    },
+    async batchUpdate(cardId: string, actions: any, seq: number) {
+      recorded.push({ op: "batch", args: [cardId, actions, seq] });
+    },
+    async updateSettings(cardId: string, settings: any, seq: number) {
+      recorded.push({ op: "settings", args: [cardId, settings, seq] });
+    },
+    async updateCard(cardId: string, card: any, seq: number) {
+      recorded.push({ op: "update", args: [cardId, card, seq] });
+    },
+  },
+  async connect() {
+    fakeTransport.state = "connected";
+    events.onConnectionChange?.("connected");
+  },
+  async disconnect() {
+    fakeTransport.state = "disconnected";
+    events.onConnectionChange?.("disconnected");
+  },
+  async botOpenId() {
+    return "ou_bot";
+  },
+  async sendText(chatId: string, text: string, replyTo?: string) {
+    recorded.push({ op: "text", args: [chatId, text, replyTo] });
+    return "m_t";
+  },
+  async sendMarkdown(chatId: string, md: string, replyTo?: string) {
+    recorded.push({ op: "markdown", args: [chatId, md, replyTo] });
+    return "m_m";
+  },
+  async sendCard(chatId: string, card: any, replyTo?: string) {
+    recorded.push({ op: "staticSend", args: [chatId, replyTo] });
+    return "m_static";
+  },
+  async patchCard(messageId: string, card: any) {
+    recorded.push({ op: "staticPatch", args: [messageId] });
+    if (failFirstPatchAfterRevoke) {
+      failFirstPatchAfterRevoke = false;
+      throw Object.assign(new Error("x"), { response: { status: 400, data: { code: 230011, msg: "recalled" } } });
+    }
+  },
+  async recall() {},
+  async addReaction() {
+    return "reaction_1";
+  },
+  async removeReaction(messageId: string, id: string) {
+    recorded.push({ op: "removeReaction", args: [messageId, id] });
+  },
+  async downloadResource() {
+    return Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  },
+  async uploadImage() {
+    return "img_key";
+  },
+  async uploadFile() {
+    return "file_key";
+  },
+  async sendImage() {
+    return "m_i";
+  },
+  async sendFile() {
+    return "m_f";
+  },
+  async listChats() {
+    return [];
+  },
+};
+let events: any = {};
+let inboundHandler: ((m: any) => any) | null = null;
+let cardActionHandler: ((a: any) => any) | null = null;
+
+vi.mock("../src/transport.js", async () => {
+  const actual = await vi.importActual<any>("../src/transport.js");
+  return {
+    ...actual,
+    createTransport: (_cfg: any, ev: any) => {
+      events = ev;
+      inboundHandler = ev.onMessage;
+      cardActionHandler = ev.onCardAction;
+      return fakeTransport;
+    },
+  };
+});
+
+
+async function boot(creds: { owner?: string | null; allowlist?: string[]; cardkitOff?: boolean } = {}) {
+  recorded.length = 0;
+  failCardKit = !!creds.cardkitOff;
+  const dir = mkdtempSync(join(tmpdir(), "fp-"));
+  process.env.PI_FEISHU_PRO_HOME = dir; // config.ts / gateway.ts / inbound.ts resolve state from here
+  const fs = await import("node:fs");
+  fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
+  if (creds.owner !== undefined) fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: creds.owner, mirrorChatId: creds.owner ? "oc_HOME" : null }));
+  vi.resetModules();
+  const mod = await import(`../src/index.ts`);
+  const pi = makePi();
+  mod.default(pi.api);
+  await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
+  await pi.commands.get("feishu")!.handler("start", pi.ctx);
+  return { pi, dir };
+}
+
+const msg = (o: any) => ({ messageId: "om_" + Math.random().toString(36).slice(2), chatId: "oc_HOME", chatType: "p2p", senderId: "ou_me", text: "hi", resources: [], mentions: [], mentionedBot: false, createTime: Date.now(), ...o });
+
+describe("integration (real index.ts, fake transport)", () => {
+  it("a Feishu message becomes a run, streams, and finalizes with status + answer", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await inboundHandler!(msg({ text: "what is 2+2?" }));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(pi.sent).toEqual(["what is 2+2?"]);
+      await pi.api.emit("turn_start", { turnIndex: 0 }, pi.ctx);
+      await pi.api.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "It is " }], usage: { input: 100, output: 5 } } }, pi.ctx);
+      await pi.api.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "It is 4." }], usage: { input: 100, output: 9 } } }, pi.ctx);
+      await pi.api.emit("tool_execution_start", { toolCallId: "t1", toolName: "bash", args: { command: "echo hi" } }, pi.ctx);
+      await pi.api.emit("tool_execution_end", { toolCallId: "t1", toolName: "bash", result: { content: [] }, isError: false, durationMs: 12 }, pi.ctx);
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { aborted: false }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 40));
+      const contents = recorded.filter((r) => r.op === "content").map((r) => r.args[2]);
+      expect(contents.at(-1)).toBe("It is 4.");
+      const final = recorded.find((r) => r.op === "update")!.args[1] as any;
+      expect(final.header.template).toBe("green");
+      expect(final.body.elements[0].text.content).toContain("✅ 完成");
+      expect(final.body.elements[0].text.content).toContain("zai/glm-4.6");
+      expect(final.body.elements[0].text.content).toContain("109 tok");
+      expect(final.body.elements[0].text.content).toContain("1 次工具");
+      expect(JSON.stringify(final)).toContain("echo hi");
+      expect(JSON.stringify(final)).toContain("来自飞书");
+      expect(recorded.some((r) => r.op === "removeReaction")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a second message while busy queues with a card, then runs after settle", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await inboundHandler!(msg({ text: "first" }));
+      await new Promise((r) => setTimeout(r, 10));
+      await inboundHandler!(msg({ text: "second" }));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(pi.sent).toEqual(["first"]);
+      const queuedStatus = recorded.filter((r) => r.op === "patch" && r.args[1] === "status").map((r) => r.args[2].text.content);
+      expect(queuedStatus.some((t: string) => t.includes("排队中"))).toBe(true);
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { aborted: false }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(pi.sent).toEqual(["first", "second"]);
+      // second run reuses the queued card (no third card)
+      const sends = recorded.filter((r) => r.op === "send");
+      expect(sends.length).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a terminal run is mirrored to the bound chat with a terminal badge", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      pi.setIdle(false);
+      await pi.api.emit("agent_start", {}, pi.ctx);
+      await pi.api.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "terminal answer" }] } }, pi.ctx);
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { aborted: false }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 40));
+      const final = recorded.find((r) => r.op === "update")!.args[1] as any;
+      expect(JSON.stringify(final)).toContain("来自终端");
+      expect(JSON.stringify(final)).toContain("terminal answer");
+      expect(pi.sent).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("unauthorized senders are rejected and do not reach pi", async () => {
+    const { pi, dir } = await boot({ owner: "ou_owner" });
+    try {
+      await inboundHandler!(msg({ senderId: "ou_stranger", text: "rm -rf /" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.sent).toHaveLength(0);
+      expect(recorded.some((r) => r.op === "text" && r.args[1].includes("Owner"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("/stop from Feishu aborts the run and the card ends as 已停止", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await inboundHandler!(msg({ text: "long task" }));
+      await new Promise((r) => setTimeout(r, 30));
+      await inboundHandler!(msg({ text: "/stop" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.aborted).toBe(true);
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { aborted: true }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 40));
+      const final = recorded.find((r) => r.op === "update")!.args[1] as any;
+      expect(final.header.template).toBe("grey");
+      expect(final.body.elements[0].text.content).toContain("已停止");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("degrades to a static card when cardkit scope is missing", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me", cardkitOff: true });
+    try {
+      await inboundHandler!(msg({ text: "hello" }));
+      await new Promise((r) => setTimeout(r, 30));
+      await pi.api.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "static ok" }] } }, pi.ctx);
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { aborted: false }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 40));
+      expect(recorded.some((r) => r.op === "staticSend")).toBe(true);
+      expect(recorded.some((r) => r.op === "staticPatch")).toBe(true);
+      expect(pi.notes.some((n) => n.includes("CardKit"))).toBe(false); // degraded silently, no scary notice
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an inbound image is forwarded to the model as an image content part", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await inboundHandler!(msg({ text: "what is this?", resources: [{ type: "image", fileKey: "img_k" }] }));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(pi.sent[0][0]).toEqual({ type: "text", text: "what is this?" });
+      expect(pi.sent[0][1]).toMatchObject({ type: "image", mimeType: "image/png" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the model can push a file to Feishu via feishu_send_file", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      const fs = await import("node:fs");
+      const p = join(dir, "report.txt");
+      fs.writeFileSync(p, "hello");
+      const res = await pi.tools.get("feishu_send_file").execute("t", { path: p }, undefined, undefined, pi.ctx);
+      expect(res.isError).toBeFalsy();
+      expect(recorded.some((r) => r.op === "markdown") || res.details.messageId).toBe("m_f");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

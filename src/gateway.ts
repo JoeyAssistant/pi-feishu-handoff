@@ -16,7 +16,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, u
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const LOCK_DIR = join(homedir(), ".pi", "agent", "feishu-pro");
+export const LOCK_DIR = process.env.PI_FEISHU_PRO_HOME || join(homedir(), ".pi", "agent", "feishu-pro");
 export const HEARTBEAT_MS = 5_000;
 export const STALE_MS = 20_000;
 

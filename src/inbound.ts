@@ -151,7 +151,7 @@ export function writeJsonAtomic(path: string, data: unknown): void {
   renameSync(tmp, path);
 }
 
-export const STATE_FILE = join(homedir(), ".pi", "agent", "feishu-pro", "state.json");
+export const STATE_FILE = join(process.env.PI_FEISHU_PRO_HOME || join(homedir(), ".pi", "agent", "feishu-pro"), "state.json");
 
 /** Simple on-disk seen-set with TTL for message dedupe across restarts (Feishu redelivers for up to 6h). */
 export class SeenMessages {

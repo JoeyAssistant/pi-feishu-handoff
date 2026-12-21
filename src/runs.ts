@@ -122,7 +122,7 @@ export class RunRouter {
   }
 
   /** Called on `agent_start`. */
-  beginRun(ctx: ExtensionContext, footerFor: (chatId: string) => FooterData): Run {
+  beginRun(ctx: ExtensionContext, footerFor: (chatId: string, origin: Origin) => FooterData): Run {
     const pending = this.pending;
     this.pending = null;
 
@@ -132,13 +132,13 @@ export class RunRouter {
       return pending.run;
     }
     if (pending) {
-      const run = this.makeRun("feishu", pending.chatId, pending.replyTo, footerFor(pending.chatId));
+      const run = this.makeRun("feishu", pending.chatId, pending.replyTo, footerFor(pending.chatId, "feishu"));
       this.active = run;
       return run;
     }
     // Terminal-originated: mirror to the bound chat if allowed.
     const chatId = this.boundChatId;
-    const run = this.makeRun("terminal", chatId, undefined, footerFor(chatId));
+    const run = this.makeRun("terminal", chatId, undefined, footerFor(chatId, "terminal"));
     if (!chatId || this.hooks.onTerminalRun?.(run) === false) {
       run.stream = noopStream();
     }
