@@ -10,7 +10,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, assertConfigured, loadConfig, maskSecret, STATE_DIR } from "./config.js";
@@ -49,6 +49,15 @@ interface Runtime {
 }
 
 export default function (pi: ExtensionAPI) {
+  const dbg = (...a: unknown[]) => {
+    if (!process.env.PI_FEISHU_PRO_DEBUG) return;
+    try {
+      appendFileSync(join(STATE_DIR, "debug.log"), `${new Date().toISOString()} ${a.join(" ")}\n`);
+    } catch {
+      /* ignore */
+    }
+  };
+  dbg("factory loaded");
   pi.registerFlag("feishu-pro-app-id", { description: "飞书 App ID", type: "string", default: "" });
   pi.registerFlag("feishu-pro-app-secret", { description: "飞书 App Secret", type: "string", default: "" });
   pi.registerFlag("feishu-pro-domain", { description: "feishu | lark", type: "string", default: "" });
@@ -165,11 +174,44 @@ export default function (pi: ExtensionAPI) {
     if (t) await t.disconnect();
     setStatus(rt.pendingCommandCtx, undefined);
     notify(rt.pendingCommandCtx, `飞书已断开 (${reason})`);
+    dbg("disconnected:", reason);
+  };
+
+  let reclaimTimer: NodeJS.Timeout | null = null;
+  const scheduleReclaim = () => {
+    // Daemon only: after a TUI took the lock, poll until it is free and reconnect.
+    if (process.env[DAEMON_ENV] !== "1" || reclaimTimer) return;
+    const tick = async () => {
+      reclaimTimer = null;
+      if (rt?.transport) return;
+      const cfg = rt?.cfg ?? loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
+      const holder = readLock(cfg.appId);
+      if (!holder || holder.pid === process.pid) {
+        dbg("reclaim: lock free, reconnecting");
+        const ctx = rt?.pendingCommandCtx;
+        if (ctx) {
+          try {
+            await connect(ctx, { steal: false });
+            notify(ctx, "📱 飞书已重新接管（daemon）", "info");
+            return;
+          } catch (error) {
+            dbg("reclaim connect failed:", (error as Error).message);
+          }
+        }
+      }
+      reclaimTimer = setTimeout(tick, 5_000);
+      reclaimTimer.unref?.();
+    };
+    reclaimTimer = setTimeout(tick, 3_000);
+    reclaimTimer.unref?.();
   };
 
   const onLockLost = async (reason: "taken-over" | "removed") => {
     if (!rt) return;
+    const ctx = rt.pendingCommandCtx;
     await disconnect(reason === "taken-over" ? "另一个 pi 进程接管了飞书连接" : "锁已释放");
+    rt.pendingCommandCtx = ctx;
+    scheduleReclaim();
   };
 
 
@@ -584,7 +626,6 @@ export default function (pi: ExtensionAPI) {
 
   const installDaemon = async (ctx: ExtensionContext) => {
     if (process.platform === "darwin") {
-      const node = process.execPath;
       const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -594,7 +635,7 @@ export default function (pi: ExtensionAPI) {
   <array>
     <string>/bin/bash</string>
     <string>-lc</string>
-    <string>tail -f /dev/null | exec "${node}" "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue --cwd "${ctx.cwd}" -e "${entryPath}"</string>
+    <string>tail -f /dev/null | exec "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue -e "${entryPath}"</string>
   </array>
   <key>WorkingDirectory</key><string>${ctx.cwd}</string>
   <key>EnvironmentVariables</key>
@@ -632,7 +673,7 @@ After=network-online.target
 WorkingDirectory=${ctx.cwd}
 Environment=${DAEMON_ENV}=1
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/bin/bash -lc 'tail -f /dev/null | exec "${process.execPath}" "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue --cwd "${ctx.cwd}" -e "${entryPath}"'
+ExecStart=/bin/bash -lc 'tail -f /dev/null | exec "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue -e "${entryPath}"'
 Restart=on-failure
 RestartSec=5
 
@@ -663,10 +704,53 @@ WantedBy=default.target
     }
   };
 
-  pi.on("session_start", async (_event, ctx) => {
-    // Expose the entry path so the daemon command can print it.
-    if (process.env[DAEMON_ENV] === "1") setStatus(ctx, "📱 飞书 daemon");
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (!rt) return;
+    dbg(`session_shutdown reason=${event.reason}`);
+    const run = active();
+    if (run && event.reason === "quit") void run.stream.finalize("handoff", "pi 已退出，会话结束");
+    if (event.reason === "quit") {
+      await disconnect("pi 退出");
+      return;
+    }
+    // Session replaced (/new, /resume, /reload): keep state, drop the connection;
+    // the new session_start rebinds ctx and reconnects (daemon) or waits for /feishu start.
+    rt.pendingCommandCtx = null;
+    rt.stopLock?.();
+    rt.stopLock = null;
+    rt.lock?.release();
+    rt.lock = null;
+    await rt.transport?.disconnect();
+    rt.transport = null;
   });
+
+  pi.on("session_start", async (event, ctx) => {
+    dbg(`session_start reason=${event.reason} mode=${ctx.mode} daemon=${process.env[DAEMON_ENV] ?? "0"}`);
+    if (process.env[DAEMON_ENV] === "1") setStatus(ctx, "📱 飞书 daemon");
+    const previous = rt;
+    if (previous) {
+      previous.pendingCommandCtx = ctx;
+      previous.router.boundChatId = previous.state.mirrorChatId ?? previous.cfg.mirrorChatIds[0] ?? "";
+      if (event.reason === "resume" || event.reason === "new") void announceSession(ctx, event.reason);
+    }
+    const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
+    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart;
+    dbg(`wantAuto=${wantAuto} transport=${rt?.transport?.state ?? "none"}`);
+    if (!wantAuto || rt?.transport) return;
+    try {
+      await connect(ctx, { steal: false });
+      dbg(`auto-connect ok role=${rt?.role}`);
+    } catch (error) {
+      dbg("connect failed:", (error as Error).message);
+      notify(ctx, (error as Error).message, "error");
+    }
+  });
+
+  const announceSession = async (ctx: ExtensionContext, reason: string) => {
+    if (!rt?.transport || !rt.router.boundChatId) return;
+    const name = ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8);
+    await rt.transport.sendMarkdown(rt.router.boundChatId, reason === "new" ? `🆕 **新会话** ${name}\n📁 \`${ctx.cwd}\`` : `↪️ **已切换会话** ${name}\n📁 \`${ctx.cwd}\``).catch(() => {});
+  };
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────

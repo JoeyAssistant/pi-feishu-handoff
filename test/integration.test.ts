@@ -329,6 +329,29 @@ describe("integration (real index.ts, fake transport)", () => {
     }
   });
 
+  it("daemon mode (PI_FEISHU_PRO_DAEMON=1) auto-connects on session_start without /feishu start", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fp-"));
+    process.env.PI_FEISHU_PRO_HOME = dir;
+    process.env.PI_FEISHU_PRO_DAEMON = "1";
+    try {
+      const fs = await import("node:fs");
+      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
+      vi.resetModules();
+      const mod = await import(`../src/index.ts`);
+      const pi = makePi();
+      pi.ctx.mode = "rpc";
+      mod.default(pi.api);
+      await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
+      // session_shutdown on quit disconnects and releases the lock
+      await pi.api.emit("session_shutdown", { reason: "quit" }, pi.ctx);
+      expect(fakeTransport.state).toBe("disconnected");
+    } finally {
+      delete process.env.PI_FEISHU_PRO_DAEMON;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("the model can push a file to Feishu via feishu_send_file", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
     try {
