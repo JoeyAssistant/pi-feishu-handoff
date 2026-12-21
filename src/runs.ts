@@ -133,6 +133,11 @@ export class RunRouter {
     this.pending.push({ chatId: entry.chatId, replyTo: entry.replyTo, run: entry.run });
   }
 
+  /** True between expectFeishuRun() and the resulting agent_start (i.e. this run is Feishu-originated). */
+  hasPendingFeishu(): boolean {
+    return this.pending.length > 0;
+  }
+
   isPending(run: Run): boolean {
     return this.pending.some((p) => p.run === run);
   }

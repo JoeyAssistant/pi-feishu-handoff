@@ -34,6 +34,10 @@ export interface FeishuConfig {
   showThinking: boolean;
   /** Auto-connect when a TUI session starts (daemon always auto-connects). */
   autoStart: boolean;
+  /** Reply language for Feishu-originated prompts (empty = no instruction). Default "zh-CN". */
+  language: string;
+  /** Mobile-friendly brevity instruction for Feishu-originated prompts. */
+  mobileStyle: boolean;
 }
 
 /** State root. Override with PI_FEISHU_PRO_HOME for tests or multiple instances. */
@@ -158,6 +162,8 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
     maxElementChars: clamp(merged.maxElementChars ?? merged.max_element_chars, 28_000, 1000, 30_000),
     showThinking: asBool(merged.showThinking ?? merged.show_thinking, false),
     autoStart: asBool(merged.autoStart ?? merged.auto_start, false),
+    language: typeof merged.language === "string" ? merged.language.trim() : "zh-CN",
+    mobileStyle: asBool(merged.mobileStyle ?? merged.mobile_style, true),
   };
   return cfg;
 }
