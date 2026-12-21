@@ -23,7 +23,7 @@ function makePi() {
     hasUI: true,
     mode: "tui",
     cwd: "/tmp/project",
-    model: { provider: "zai", id: "glm-4.6" },
+    model: { provider: "zai-coding-cn", id: "glm-5.3" },
     modelRegistry: { find: () => null },
     scopedModels: [{ model: { provider: "zai-coding-cn", id: "glm-5.3" } }, { model: { provider: "zai-coding-cn", id: "glm-4.6" } }, { model: { provider: "anthropic", id: "claude-sonnet-4-5" } }],
     sessionManager: { getSessionName: () => "work", getSessionId: () => "abcdef1234", getSessionFile: () => "/tmp/project/s.jsonl" },
@@ -227,7 +227,7 @@ describe("integration (real index.ts, fake transport)", () => {
       const final = recorded.find((r) => r.op === "update")!.args[1] as any;
       expect(final.header.template).toBe("green");
       expect(final.body.elements[0].text.content).toContain("✅ 完成");
-      expect(final.body.elements[0].text.content).toContain("zai/glm-4.6");
+      expect(final.body.elements[0].text.content).toContain("zai-coding-cn/glm-5.3");
       expect(final.body.elements[0].text.content).toContain("109 tok");
       expect(final.body.elements[0].text.content).toContain("1 次工具");
       expect(JSON.stringify(final)).toContain("echo hi");
