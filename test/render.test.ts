@@ -6,6 +6,7 @@ import {
   downgradeHeadings,
   renderStatusText,
   splitMarkdown,
+  footerElement,
   type RunPhase,
   type StatusStrip,
 } from "../src/render.js";
@@ -48,7 +49,25 @@ describe("buildCard", () => {
     const card = buildFinalCard({ phase: "done", strip: { elapsedMs: 5 }, answer: "# Result\nAll good" });
     expect((card.config as Record<string, unknown>).streaming_mode).toBeUndefined();
     expect((card.config as { summary: { content: string } }).summary.content).toBe("Result All good");
+    expect(JSON.stringify(card)).not.toContain('"tag":"button"');
     expect(card.header.template).toBe("green");
+  });
+
+  it("schema 2.0 constraints: no note/action wrappers, buttons inline with callback behavior", () => {
+    const card = buildCard({ phase: "tool", strip: { elapsedMs: 5 }, buttons: [{ text: "stop", value: { action: "stop" } }] });
+    const tags = JSON.stringify(card).match(/"tag":"([a-z_]+)"/g)!.map((t) => t.slice(7, -1));
+    expect(tags).not.toContain("note");
+    expect(tags).not.toContain("action");
+    const btn = (card.body.elements as Array<Record<string, unknown>>).find((e) => e.tag === "button");
+    expect(btn).toMatchObject({ element_id: "actions", behaviors: [{ type: "callback", value: { action: "stop" } }] });
+    const footer = (card.body.elements as Array<Record<string, unknown>>).find((e) => e.element_id === "footer");
+    expect(footer?.tag).toBe("markdown");
+    expect(footer?.text_size).toBe("notation");
+  });
+
+  it("escapes markdown inside the footer so session names cannot break it", () => {
+    const footer = footerElement({ origin: "terminal", sessionName: "fix_*glob* <x>" });
+    expect((footer as { content: string }).content).toContain(String.raw`fix\_\*glob\_\* \<x\>`);
   });
 
   it("does not render the stop button once settled", () => {
