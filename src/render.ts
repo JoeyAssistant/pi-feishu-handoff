@@ -62,6 +62,7 @@ export const ELEMENT = {
   toolsPanel: "tools_panel",
   footer: "footer",
   hint: "hint",
+  actions: "actions",
 } as const;
 
 export const STATUS_ICON: Record<RunPhase, string> = {
@@ -148,15 +149,13 @@ export function statusElement(strip: StatusStrip) {
     tag: "div",
     element_id: ELEMENT.status,
     text: { tag: "plain_text", content: renderStatusText(strip) },
-    text_align: "left" as const,
     text_size: "notation" as const,
-    icon: { tag: "standard_icon", token: "down-small-outlined", color: "grey", size: "8px 8px 0px 0px" },
   };
 }
 
 /** The streaming markdown element. Must exist at card creation for `cardElement.content` to target it. */
 export function answerElement(content = " ") {
-  return { tag: "markdown", element_id: ELEMENT.answer, content, text_align: "left" as const, text_size: "normal_v2" as const };
+  return { tag: "markdown", element_id: ELEMENT.answer, content, text_size: "normal_v2" as const };
 }
 
 export function toolIcon(status: ToolEntry["status"]): string {
@@ -169,18 +168,18 @@ export function toolsPanelElement(entries: ToolEntry[], expanded = false) {
   const omitted = entries.length - visible.length;
   const lines = visible.map((e) => `- ${toolIcon(e.status)} \`${e.name}\` ${truncate(e.summary, 48)}${e.durationMs !== undefined ? ` · ${formatDuration(e.durationMs)}` : ""}`);
   if (omitted > 0) lines.unshift(`- …另有 ${omitted} 次调用`);
-  const header = { title: { tag: "plain_text", content: `🔧 工具调用 (${entries.length})` }, vertical_spacing: "8px" as const, padding: "8px 12px 8px 12px" as const, border: { color: "grey", style: "solid" as const, width: "1px" } };
+  const header = { title: { tag: "plain_text", content: `🔧 工具调用 (${entries.length})` }, padding: "8px 12px 8px 12px" as const };
   return {
     tag: "collapsible_panel",
     element_id: ELEMENT.toolsPanel,
     expanded,
     background_color: "default" as const,
     header,
-    border: { color: "transparent", style: "solid" as const, width: "0px" },
     elements: [{ tag: "markdown", element_id: ELEMENT.tools, content: lines.join("\n") || "_暂无_" }],
   };
 }
 
+/** Schema 2.0 dropped `note`; a notation-size markdown line serves as the footer. */
 export function footerElement(data: FooterData) {
   const bits = [data.origin === "feishu" ? "📱 来自飞书" : "💻 来自终端"];
   if (data.sessionName) bits.push(`会话「${truncate(data.sessionName, 24)}」`);
@@ -188,14 +187,15 @@ export function footerElement(data: FooterData) {
   if (data.cwd) bits.push(shortenPath(data.cwd));
   if (data.turnIndex !== undefined) bits.push(`#${data.turnIndex}`);
   return {
-    tag: "note",
+    tag: "markdown",
     element_id: ELEMENT.footer,
-    elements: [{ tag: "plain_text", content: bits.join(" · ") }],
+    content: `<font color='grey'>${bits.join(" · ").replace(/([\x60*_<>&])/g, "\\$1")}</font>`,
+    text_size: "notation" as const,
   };
 }
 
 export function hintElement(text: string) {
-  return { tag: "markdown", element_id: ELEMENT.hint, content: text, text_size: "notation" as const, text_align: "left" as const };
+  return { tag: "markdown", element_id: ELEMENT.hint, content: text, text_size: "notation" as const };
 }
 
 export interface BuildCardInput {
@@ -218,17 +218,16 @@ export function buildCard(input: BuildCardInput) {
   elements.push(footerElement(input.footer ?? { origin: "feishu" }));
   const isTerminal = ["done", "error", "aborted", "handoff"].includes(input.phase);
   if (input.buttons && input.buttons.length > 0 && !isTerminal) {
-    elements.push({
-      tag: "action",
-      layout: "bisected" as const,
-      elements: input.buttons.map((b) => ({
-        tag: "button",
-        text: { tag: "plain_text", content: b.text },
-        type: b.type ?? "default",
-        value: b.value,
-        behaviors: [{ type: "callback", value: b.value }],
-      })),
-    });
+    // In schema 2.0 an `action` element holds buttons directly (no `elements` wrapper).
+    // Schema 2.0: buttons live directly in body.elements (no `action` wrapper).
+    elements.push(...input.buttons.map((b) => ({
+      tag: "button",
+      element_id: ELEMENT.actions,
+      text: { tag: "plain_text", content: b.text },
+      type: b.type ?? "default",
+      value: b.value,
+      behaviors: [{ type: "callback", value: b.value }],
+    })));
   }
   return {
     schema: "2.0",
