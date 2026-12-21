@@ -12,4 +12,7 @@ First release.
 - Inbound images to the model (base64) with a copy on disk; `feishu_send` / `feishu_send_file` tools for outbound.
 - Owner binding (auto-bind first DM or 6-digit code) + allowlist; group mention gate.
 - Feishu commands: `/help /ping /status /where /stop /queue /clear /new /resume /name /model`.
-- 42 tests: routing, queue, streaming state machine, gateway lock, error taxonomy, inbound decisions.
+- First-DM auto-binds the Owner (daemon has no terminal to show a code); never auto-binds from groups.
+- Feishu-originated prompts get a mobile + language instruction (default zh-CN, concise style) via `before_agent_start`.
+- Stop button: patches the SDK's WebSocket client so `card.action.trigger` frames reach the dispatcher, and unwraps the SDK's `{value:{…}}` button payload.
+- 57 tests: routing, queue, streaming state machine, gateway lock, error taxonomy, inbound decisions, end-to-end integration.
