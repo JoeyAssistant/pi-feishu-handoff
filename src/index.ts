@@ -124,6 +124,7 @@ export default function (pi: ExtensionAPI) {
 
   // ── connection ───────────────────────────────────────────────────────────
   let connecting: Promise<string> | null = null;
+  let degradeNotified = false;
   const connect = (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
     if (rt?.transport?.state === "connected") return Promise.resolve("already");
     if (connecting) return connecting; // single-flight: a second /feishu start waits for the first
@@ -185,7 +186,18 @@ export default function (pi: ExtensionAPI) {
       rt.router.setTransport(transport);
       rt.router = Object.assign(rt.router, { hooks: { onTerminalRun: () => !!rt?.router.boundChatId } });
     } else {
-      rt.router = new RunRouter({ transport, streamOptions: { flushIntervalMs: cfg.flushIntervalMs, maxElementChars: cfg.maxElementChars, showThinking: cfg.showThinking } }, {
+      rt.router = new RunRouter({ transport, streamOptions: {
+        flushIntervalMs: cfg.flushIntervalMs,
+        maxElementChars: cfg.maxElementChars,
+        showThinking: cfg.showThinking,
+        onDegraded: (reason) => {
+          dbg("degraded:", reason);
+          if (!degradeNotified && /permission/.test(reason)) {
+            degradeNotified = true;
+            notify(rt?.pendingCommandCtx ?? null, "CardKit 权限未开通（cardkit:card:write），回复改用整卡刷新模式。开通后重启 pi 或 daemon 即恢复逐字流式。", "warning");
+          }
+        },
+      } }, {
         onTerminalRun: () => !!rt?.cfg.mirrorTerminal && !!rt.router.boundChatId,
       });
     }
