@@ -73,7 +73,7 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 | `cardkit:card:write` | **CardKit 逐字流式**（缺省自动降级为整卡刷新，仍有 streaming_mode 打字机效果） |
 | `im:message.reaction:write` | "正在输入"表情 |
 
-可选：`"feishuHandoff": { "mirrorTerminal": false }` 关闭终端回复到手机的镜像。
+可选：`"feishuHandoff": { "mirrorTerminal": false }` 关闭终端回复到手机的镜像。其他扩展注入的 run（如 pi-mesh 的节点间问答）默认**不**镜像到飞书；想旁观可开 `"feishuHandoff": { "mirrorAgentRuns": true }`，会带 `🤖 来自 <agent>` 标记。
 
 ## 命令
 

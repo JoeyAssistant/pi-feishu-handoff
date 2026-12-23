@@ -48,6 +48,15 @@ interface Runtime {
   cwd: string;
   pendingCommandCtx: ExtensionContext | null;
   boundChatId: string;
+  /** Peer agent that started the run about to begin, when it was injected by an extension (custom message). */
+  lastAgent: string | null;
+}
+
+/** `details.origin` "agent:<name>" of an injected custom message, else its customType. */
+function agentNameOf(message: { details?: unknown; customType?: string }): string {
+  const d = message.details as { origin?: unknown } | undefined;
+  const origin = typeof d?.origin === "string" ? d.origin : "";
+  return origin.startsWith("agent:") ? origin.slice(6) : (message.customType ?? "agent");
 }
 
 export default function (pi: ExtensionAPI) {
@@ -151,6 +160,7 @@ export default function (pi: ExtensionAPI) {
       cwd,
       pendingCommandCtx: ctx,
       boundChatId: prev?.boundChatId ?? "",
+      lastAgent: null,
     };
     rt.state.bindingCode = null;
     rt.state.bindingCodeExpiresAt = null;
@@ -520,7 +530,10 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on("before_agent_start", async (event, ctx) => {
-    if (!rt || event.messageType !== "user" || !rt.router.hasPendingFeishu()) return;
+    if (!rt) return;
+    // Run identity: a custom message means another extension (e.g. pi-mesh) started this run on an agent's behalf.
+    rt.lastAgent = event.messageType === "custom" ? agentNameOf(event.message) : null;
+    if (event.messageType !== "user" || !rt.router.hasPendingFeishu()) return;
     const parts: string[] = [];
     if (rt.cfg.language.toLowerCase().startsWith("zh")) {
       parts.push("用户正在通过飞书（手机端）与你对话。请始终用简体中文思考和回复。");
@@ -536,7 +549,14 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_start", async (_event, ctx) => {
     if (!rt) return;
+    const agent = rt.lastAgent;
+    if (agent && !rt.router.hasPendingFeishu() && !rt.cfg.mirrorAgentRuns) {
+      // Agent-to-agent traffic stays off Feishu unless the user opted in to watch it.
+      setStatus(ctx, `🤖 ${agent} 的请求 · 不镜像到飞书`);
+      return;
+    }
     const run = rt.router.beginRun(ctx, (chatId, origin) => footerFor(ctx, chatId, origin));
+    if (agent) run.agentFrom = agent;
     updateModel(ctx, run);
     run.stream.setPhase("starting", { model: run.model });
     setStatus(ctx, run.origin === "feishu" ? "📱 飞书任务进行中" : "📱 终端任务 · 镜像到飞书");
@@ -591,6 +611,10 @@ export default function (pi: ExtensionAPI) {
     if (last?.role === "assistant" && last.stopReason === "error") {
       run.errorMessage = last.errorMessage ?? "模型返回错误";
     }
+    if (run.agentFrom && run.answer) {
+      run.answer = `[🤖 来自 ${run.agentFrom} → 本节点]\n\n${run.answer}`;
+      run.stream.setAnswer(run.answer);
+    }
   });
 
   pi.on("agent_settled", async (event, ctx) => {
@@ -609,6 +633,7 @@ export default function (pi: ExtensionAPI) {
         }
       });
     }
+    rt.lastAgent = null;
     setStatus(ctx, rt.transport ? "📱 飞书已连接" : undefined);
     // Hand the next queued Feishu prompt to pi (exactly one; see RunRouter.drainQueued).
     if (rt.transport) rt.router.drainQueued(ctx, handOff(ctx));

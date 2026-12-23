@@ -188,13 +188,14 @@ vi.mock("../src/transport.js", async () => {
 });
 
 
-async function boot(creds: { owner?: string | null; allowlist?: string[]; cardkitOff?: boolean } = {}, opts: { connect?: boolean } = {}) {
+async function boot(creds: { owner?: string | null; allowlist?: string[]; cardkitOff?: boolean } = {}, opts: { connect?: boolean; settings?: Record<string, unknown> } = {}) {
   recorded.length = 0;
   G.__fpFailCardKit = !!creds.cardkitOff;
   const dir = mkdtempSync(join(tmpdir(), "fp-"));
   process.env.PI_FEISHU_HANDOFF_HOME = dir; // config.ts / gateway.ts / inbound.ts resolve state from here
   const fs = await import("node:fs");
   fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
+  if (opts.settings) fs.writeFileSync(join(dir, "settings.json"), JSON.stringify(opts.settings));
   if (creds.owner !== undefined) fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: creds.owner, mirrorChatId: creds.owner ? "oc_HOME" : null }));
   vi.resetModules();
   const mod = await import(`../src/index.ts`);
@@ -273,6 +274,43 @@ describe("integration (real index.ts, fake transport)", () => {
       expect(JSON.stringify(final)).toContain("来自终端");
       expect(JSON.stringify(final)).toContain("terminal answer");
       expect(pi.sent).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("agent-originated runs (custom messages, e.g. pi-mesh) are not mirrored to Feishu by default", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      pi.setIdle(false);
+      await pi.api.emit("before_agent_start", { messageType: "custom", message: { customType: "mesh-inbound", details: { origin: "agent:shopping" } }, systemPrompt: "S" }, pi.ctx);
+      await pi.api.emit("agent_start", {}, pi.ctx);
+      await pi.api.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "peer answer" }] } }, pi.ctx);
+      await pi.api.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "peer answer" }] }] }, pi.ctx);
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { aborted: false }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 40));
+      expect(recorded.filter((r) => r.op === "update" || r.op === "send")).toHaveLength(0);
+      expect(pi.sent).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("agent-originated runs are mirrored with a 🤖 badge when mirrorAgentRuns is on", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" }, { settings: { feishuHandoff: { mirrorAgentRuns: true } } });
+    try {
+      pi.setIdle(false);
+      await pi.api.emit("before_agent_start", { messageType: "custom", message: { customType: "mesh-inbound", details: { origin: "agent:shopping" } }, systemPrompt: "S" }, pi.ctx);
+      await pi.api.emit("agent_start", {}, pi.ctx);
+      await pi.api.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "peer answer" }] } }, pi.ctx);
+      await pi.api.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "peer answer" }] }] }, pi.ctx);
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { aborted: false }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 40));
+      const final = recorded.find((r) => r.op === "update")!.args[1] as any;
+      expect(JSON.stringify(final)).toContain("来自 shopping");
+      expect(JSON.stringify(final)).toContain("peer answer");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

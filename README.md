@@ -75,7 +75,7 @@ Then scopes:
 | `cardkit:card:write` | **streaming** replies (otherwise static-card fallback) |
 | `im:message.reaction:write` | typing indicator |
 
-Optional: `"feishuHandoff": { "mirrorTerminal": false }` stops mirroring terminal-originated replies to the phone.
+Optional: `"feishuHandoff": { "mirrorTerminal": false }` stops mirroring terminal-originated replies to the phone. Runs injected by other extensions (e.g. pi-mesh peer requests) are never mirrored unless you set `"feishuHandoff": { "mirrorAgentRuns": true }`, which mirrors them with a `🤖 来自 <agent>` badge.
 
 ## Commands
 

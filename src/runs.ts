@@ -43,6 +43,8 @@ export interface Run {
   tools: Map<string, ToolEntry & { startedAt: number }>;
   usage: UsageTotals;
   model?: string;
+  /** Peer node that triggered this run (agent-originated runs only). */
+  agentFrom?: string;
   answer: string;
   thinking: string;
   errorMessage?: string;
