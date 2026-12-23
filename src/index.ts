@@ -474,6 +474,30 @@ export default function (pi: ExtensionAPI) {
           await (ctx as unknown as { reload: () => Promise<void> }).reload();
           return;
         }
+        case "ctx": {
+          if (!ctx) return await send("当前模式不支持。");
+          const u = ctx.getContextUsage();
+          if (!u || u.tokens == null) return await send(`🧠 上下文：暂无估算（刚压缩过或还没发过消息）· 窗口 ${fmtTokens(u?.contextWindow ?? 0)} tok`);
+          const bar = progressBar(u.percent ?? 0);
+          return await send(`🧠 **上下文占用**\n${bar} ${u.percent?.toFixed(1) ?? "?"}% · ${fmtTokens(u.tokens)} / ${fmtTokens(u.contextWindow)} tok\n\n压缩：\`/compact [重点保留什么]\``);
+        }
+        case "compact": {
+          if (!ctx) return await send("当前模式不支持。");
+          if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop 再压缩。");
+          const before = ctx.getContextUsage()?.tokens ?? null;
+          await send(`🧠 正在压缩上下文${before ? `（当前 ${fmtTokens(before)} tok）` : ""}…`);
+          ctx.compact({
+            customInstructions: args || undefined,
+            onComplete: (result) => {
+              const after = result.estimatedTokensAfter;
+              void t.sendMarkdown(chatId, `✅ **压缩完成** ${fmtTokens(result.tokensBefore)} → ${after != null ? fmtTokens(after) : "?"} tok${result.summary ? `\n\n摘要 ${result.summary.length} 字，已写入会话。` : ""}`, replyTo).catch(() => {});
+            },
+            onError: (error) => {
+              void t.sendMarkdown(chatId, `⚠️ 压缩失败：${error.message}`, replyTo).catch(() => {});
+            },
+          });
+          return;
+        }
         case "queue": {
           const n = rt!.router.queuedCount(chatId);
           return await send(n ? `排队中：${n} 条` : "队列为空。");
@@ -1020,6 +1044,17 @@ function resolveModel(ctx: ExtensionContext, query: string): ModelLike | null {
   if (exact) return exact;
   const prefix = all.filter((m) => m.id.startsWith(q) || `${m.provider}/${m.id}`.startsWith(q) || m.id.includes(q));
   return prefix[0] ?? null;
+}
+
+function fmtTokens(n: number): string {
+  if (!Number.isFinite(n)) return "?";
+  if (n < 1000) return `${n}`;
+  if (n < 10_000) return `${(n / 1000).toFixed(1)}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+function progressBar(percent: number, width = 10): string {
+  const filled = Math.max(0, Math.min(width, Math.round((percent / 100) * width)));
+  return "█".repeat(filled) + "░".repeat(width - filled);
 }
 
 function accumulateUsage(run: Run, usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number }) {
