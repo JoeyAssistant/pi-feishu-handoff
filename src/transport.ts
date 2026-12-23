@@ -19,6 +19,25 @@ const evlog = (...a: unknown[]) => {
     /* ignore */
   }
 };
+
+/** SDK logger that never touches the terminal (the TUI shows console.error as scary blocks). */
+const fileLogger: Lark.Logger = {
+  error: (...m) => evlog("sdk:error", m.map((x) => (x instanceof Error ? x.message : typeof x === "string" ? x : safeJson(x))).join(" ").slice(0, 500)),
+  warn: (...m) => evlog("sdk:warn", m.map((x) => (typeof x === "string" ? x : safeJson(x))).join(" ").slice(0, 300)),
+  info: () => {},
+  debug: () => {},
+  trace: () => {},
+};
+const safeJson = (x: unknown) => {
+  try {
+    return JSON.stringify(x) ?? "";
+  } catch {
+    return String(x);
+  }
+};
+
+/** CardKit availability: once Feishu says the scope is missing, stop asking until the next connect(). */
+let cardkitState: { ok: boolean; reason?: string } = { ok: true };
 import type { FeishuConfig, FeishuDomain } from "./config.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "failed";
@@ -130,12 +149,14 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
       if (channel && (state === "connected" || state === "connecting")) return;
       if (connecting) return; // a connect() is already in flight
       disposeRequested = false;
+      cardkitState = { ok: true };
       setState("connecting");
       const ch = Lark.createLarkChannel({
         appId: config.appId,
         appSecret: config.appSecret,
         domain,
         transport: "websocket",
+        logger: fileLogger,
         loggerLevel: Lark.LoggerLevel.warn,
         handshakeTimeoutMs: 15_000,
         includeRawEvent: true,
@@ -355,8 +376,16 @@ function makeCardKit(client: () => Lark.Client, api: <T>(op: string, fn: () => P
   const uuid = (cardId: string, op: string, seq: number) => createHash("sha256").update(`${cardId}:${op}:${seq}`).digest("hex").slice(0, 32);
   const ok = <T extends { code?: number }>(r: T, op: string): T => ensureOk(r, op);
   return {    async createCard(card) {
+      if (!cardkitState.ok) throw new FeishuError(cardkitState.reason === "permission" ? "permission" : "schema", `cardkit unavailable: ${cardkitState.reason ?? "disabled"}`);
       return api("cardkit.create", async () => {
-        const r = ok(await client().cardkit.v1.card.create({ data: { type: "card_json", data: JSON.stringify(card) } }), "cardkit.create");
+        const r = await client().cardkit.v1.card.create({ data: { type: "card_json", data: JSON.stringify(card) } });
+        const code = toCode(r);
+        if (code !== undefined && code !== 0) {
+          const e = classifyError(Object.assign(new Error(`${r.msg ?? ""}`), { response: { status: 400, data: r } }));
+          if (e.kind === "permission" || e.kind === "schema") cardkitState = { ok: false, reason: e.kind };
+          throw e;
+        }
+        ok(r, "cardkit.create");
         const id = r.data?.card_id;
         if (!id) throw new FeishuError("unknown", "cardkit.create returned no card_id");
         return id;
@@ -413,3 +442,9 @@ function makeCardKit(client: () => Lark.Client, api: <T>(op: string, fn: () => P
   };
 }
 
+
+function toCode(r: unknown): number | undefined {
+  const c = (r as { code?: unknown })?.code;
+  const n = Number(c);
+  return c === undefined || c === null || !Number.isFinite(n) ? undefined : n;
+}
