@@ -3,7 +3,7 @@
  *
  *   CLI flag  >  env var  >  project .pi/settings.json  >  ~/.pi/agent/settings.json  >  credentials file
  *
- * The credentials file (`~/.pi/agent/feishu-pro/credentials.json`, 0600) is the
+ * The credentials file (`~/.pi/agent/feishu-handoff/credentials.json`, 0600) is the
  * recommended place for secrets: it keeps them out of any repository while
  * remaining the simplest thing that works. `${ENV_VAR}` interpolation is
  * supported in settings files so secrets can stay out of JSON entirely.
@@ -42,12 +42,29 @@ export interface FeishuConfig {
   mobileStyle: boolean;
 }
 
-/** State root. Override with PI_FEISHU_PRO_HOME for tests or multiple instances. */
-export const STATE_DIR = process.env.PI_FEISHU_PRO_HOME || join(homedir(), ".pi", "agent", "feishu-pro");
+const LEGACY_STATE_DIR = join(homedir(), ".pi", "agent", "feishu-pro");
+/**
+ * State root (`~/.pi/agent/feishu-handoff`). Override with PI_FEISHU_HANDOFF_HOME
+ * for tests or multiple instances. Migrates the pre-rename `feishu-pro` directory once.
+ */
+function resolveStateDir(): string {
+  const custom = process.env.PI_FEISHU_HANDOFF_HOME;
+  if (custom) return custom;
+  const dir = join(homedir(), ".pi", "agent", "feishu-handoff");
+  if (!process.env.VITEST) {
+    try {
+      if (!existsSync(dir) && existsSync(LEGACY_STATE_DIR)) renameSync(LEGACY_STATE_DIR, dir);
+    } catch {
+      /* leave as is; the old dir keeps working if rename is impossible */
+    }
+  }
+  return existsSync(dir) || !existsSync(LEGACY_STATE_DIR) ? dir : LEGACY_STATE_DIR;
+}
+export const STATE_DIR = resolveStateDir();
 export const CREDENTIALS_FILE = join(STATE_DIR, "credentials.json");
 export const APP_ID_RE = /^cli_[0-9a-fA-F]{16}$/;
 
-const GLOBAL_SETTINGS = process.env.PI_FEISHU_PRO_HOME ? join(process.env.PI_FEISHU_PRO_HOME, "settings.json") : join(homedir(), ".pi", "agent", "settings.json");
+const GLOBAL_SETTINGS = process.env.PI_FEISHU_HANDOFF_HOME ? join(process.env.PI_FEISHU_HANDOFF_HOME, "settings.json") : join(homedir(), ".pi", "agent", "settings.json");
 
 type RawSettings = Record<string, unknown>;
 
@@ -58,8 +75,8 @@ export class ConfigError extends Error {
   }
 }
 
-/** Read the `feishuPro` object from a settings.json file, interpolating `${ENV}` / `${ENV:-fallback}`. */
-export function readSettingsSection(path: string, key = "feishuPro"): RawSettings {
+/** Read the `feishuHandoff` object from a settings.json file, interpolating `${ENV}` / `${ENV:-fallback}`. */
+export function readSettingsSection(path: string, key = "feishuHandoff"): RawSettings {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -132,7 +149,7 @@ export interface LoadOptions {
 export function loadConfig(options: LoadOptions = {}): FeishuConfig {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const key = env.FEISHU_PRO_SETTINGS_KEY ?? "feishuPro";
+  const key = env.FEISHU_HANDOFF_SETTINGS_KEY ?? "feishuHandoff";
 
   const credentials = readCredentialsFile();
   const globalSettings = readSettingsSection(GLOBAL_SETTINGS, key);
@@ -177,7 +194,7 @@ export function assertConfigured(cfg: FeishuConfig): void {
     throw new ConfigError(
       "缺少飞书凭证。任选一种方式配置：\n" +
         `  1) 写入 ${CREDENTIALS_FILE}（推荐，权限 0600）：{"appId":"cli_xxx","appSecret":"xxx"}\n` +
-        '  2) ~/.pi/agent/settings.json 增加 "feishuPro": {"appId":"cli_xxx","appSecret":"xxx"}（支持 ${ENV} 插值）\n' +
+        '  2) ~/.pi/agent/settings.json 增加 "feishuHandoff": {"appId":"cli_xxx","appSecret":"xxx"}（支持 ${ENV} 插值）\n' +
         "  3) 环境变量 FEISHU_APP_ID / FEISHU_APP_SECRET",
     );
   }

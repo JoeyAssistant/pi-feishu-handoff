@@ -48,12 +48,12 @@ pi install ./pi-feishu-handoff        # 从克隆目录
 凭证放一个不会进仓库的地方（0600）：
 
 ```bash
-mkdir -p ~/.pi/agent/feishu-pro && chmod 700 ~/.pi/agent/feishu-pro
-printf '{"appId":"cli_xxx","appSecret":"xxx"}' > ~/.pi/agent/feishu-pro/credentials.json
-chmod 600 ~/.pi/agent/feishu-pro/credentials.json
+mkdir -p ~/.pi/agent/feishu-handoff && chmod 700 ~/.pi/agent/feishu-handoff
+printf '{"appId":"cli_xxx","appSecret":"xxx"}' > ~/.pi/agent/feishu-handoff/credentials.json
+chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 ```
 
-或者 `~/.pi/agent/settings.json` → `"feishuPro": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`，或者环境变量 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`。
+或者 `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`，或者环境变量 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`。
 
 在任意 pi 会话里：`/feishu start`。在飞书给机器人发一条消息，这个人就是 Owner。完成。
 
@@ -73,7 +73,7 @@ chmod 600 ~/.pi/agent/feishu-pro/credentials.json
 | `cardkit:card:write` | **CardKit 逐字流式**（缺省自动降级为整卡刷新，仍有 streaming_mode 打字机效果） |
 | `im:message.reaction:write` | "正在输入"表情 |
 
-可选：`"feishuPro": { "mirrorTerminal": false }` 关闭终端回复到手机的镜像。
+可选：`"feishuHandoff": { "mirrorTerminal": false }` 关闭终端回复到手机的镜像。
 
 ## 命令
 

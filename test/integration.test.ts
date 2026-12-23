@@ -192,7 +192,7 @@ async function boot(creds: { owner?: string | null; allowlist?: string[]; cardki
   recorded.length = 0;
   G.__fpFailCardKit = !!creds.cardkitOff;
   const dir = mkdtempSync(join(tmpdir(), "fp-"));
-  process.env.PI_FEISHU_PRO_HOME = dir; // config.ts / gateway.ts / inbound.ts resolve state from here
+  process.env.PI_FEISHU_HANDOFF_HOME = dir; // config.ts / gateway.ts / inbound.ts resolve state from here
   const fs = await import("node:fs");
   fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
   if (creds.owner !== undefined) fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: creds.owner, mirrorChatId: creds.owner ? "oc_HOME" : null }));
@@ -337,10 +337,10 @@ describe("integration (real index.ts, fake transport)", () => {
     }
   });
 
-  it("daemon mode (PI_FEISHU_PRO_DAEMON=1) auto-connects on session_start without /feishu start", async () => {
+  it("daemon mode (PI_FEISHU_HANDOFF_DAEMON=1) auto-connects on session_start without /feishu start", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fp-"));
-    process.env.PI_FEISHU_PRO_HOME = dir;
-    process.env.PI_FEISHU_PRO_DAEMON = "1";
+    process.env.PI_FEISHU_HANDOFF_HOME = dir;
+    process.env.PI_FEISHU_HANDOFF_DAEMON = "1";
     try {
       const fs = await import("node:fs");
       fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
@@ -355,7 +355,7 @@ describe("integration (real index.ts, fake transport)", () => {
       await pi.api.emit("session_shutdown", { reason: "quit" }, pi.ctx);
       expect(fakeTransport.state).toBe("disconnected");
     } finally {
-      delete process.env.PI_FEISHU_PRO_DAEMON;
+      delete process.env.PI_FEISHU_HANDOFF_DAEMON;
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -383,8 +383,8 @@ describe("integration (real index.ts, fake transport)", () => {
 
   it("desk → phone: daemon follows the last served session via /feishu-follow", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fp-"));
-    process.env.PI_FEISHU_PRO_HOME = dir;
-    process.env.PI_FEISHU_PRO_DAEMON = "1";
+    process.env.PI_FEISHU_HANDOFF_HOME = dir;
+    process.env.PI_FEISHU_HANDOFF_DAEMON = "1";
     try {
       const fs = await import("node:fs");
       fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
@@ -414,7 +414,7 @@ describe("integration (real index.ts, fake transport)", () => {
       await pi.commands.get("feishu-follow")!.handler("", pi.ctx);
       expect(pi.switchedTo).toEqual([join(dir, "tui-session.jsonl")]);
     } finally {
-      delete process.env.PI_FEISHU_PRO_DAEMON;
+      delete process.env.PI_FEISHU_HANDOFF_DAEMON;
       rmSync(dir, { recursive: true, force: true });
     }
 }, 20_000);

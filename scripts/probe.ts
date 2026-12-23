@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
-const creds = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "feishu-pro", "credentials.json"), "utf8"));
+const creds = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "feishu-handoff", "credentials.json"), "utf8"));
 const client = new Lark.Client({ appId: creds.appId, appSecret: creds.appSecret, appType: Lark.AppType.SelfBuild, domain: Lark.Domain.Feishu, loggerLevel: Lark.LoggerLevel.warn });
 
 async function step<T>(name: string, fn: () => Promise<T>): Promise<T | undefined> {

@@ -6,7 +6,7 @@ import { execSync } from "node:child_process";
 
 const cwd = process.argv[2] ?? process.cwd();
 const label = "com.joeyassistant.pi-feishu-handoff";
-const stateDir = join(homedir(), ".pi", "agent", "feishu-pro");
+const stateDir = join(homedir(), ".pi", "agent", "feishu-handoff");
 const entry = new URL("../src/index.ts", import.meta.url).pathname;
 const piBin = join(homedir(), ".pi", "agent", "bin", "pi");
 const plistPath = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
@@ -26,8 +26,8 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-    <key>PI_FEISHU_PRO_DAEMON</key><string>1</string>
-    <key>PI_FEISHU_PRO_DEBUG</key><string>1</string>
+    <key>PI_FEISHU_HANDOFF_DAEMON</key><string>1</string>
+    <key>PI_FEISHU_HANDOFF_DEBUG</key><string>1</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>

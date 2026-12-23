@@ -2,7 +2,7 @@ import * as Lark from "@larksuiteoapi/node-sdk";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os"; import { join } from "node:path";
 import { buildFinalCard, buildCard } from "../src/render.ts";
-const c = JSON.parse(readFileSync(join(homedir(), ".pi/agent/feishu-pro/credentials.json"),"utf8"));
+const c = JSON.parse(readFileSync(join(homedir(), ".pi/agent/feishu-handoff/credentials.json"),"utf8"));
 const client = new Lark.Client({ appId: c.appId, appSecret: c.appSecret, appType: Lark.AppType.SelfBuild, domain: Lark.Domain.Feishu, loggerLevel: Lark.LoggerLevel.warn });
 const chat = "oc_12416e42917251d914a79d01fc705d10";
 const which = process.argv[2] ?? "final";

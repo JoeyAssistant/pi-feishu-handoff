@@ -50,12 +50,12 @@ pi install ./path/to/pi-feishu-handoff      # from a clone
 Put credentials somewhere secret (0600, never in a repo):
 
 ```bash
-mkdir -p ~/.pi/agent/feishu-pro && chmod 700 ~/.pi/agent/feishu-pro
-printf '{"appId":"cli_xxx","appSecret":"xxx"}' > ~/.pi/agent/feishu-pro/credentials.json
-chmod 600 ~/.pi/agent/feishu-pro/credentials.json
+mkdir -p ~/.pi/agent/feishu-handoff && chmod 700 ~/.pi/agent/feishu-handoff
+printf '{"appId":"cli_xxx","appSecret":"xxx"}' > ~/.pi/agent/feishu-handoff/credentials.json
+chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 ```
 
-Or `~/.pi/agent/settings.json` → `"feishuPro": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`, or env `FEISHU_APP_ID` / `FEISHU_APP_SECRET`.
+Or `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`, or env `FEISHU_APP_ID` / `FEISHU_APP_SECRET`.
 
 In any pi session: `/feishu start`. Message the bot once from Feishu; that person becomes the Owner. Done.
 
@@ -75,7 +75,7 @@ Then scopes:
 | `cardkit:card:write` | **streaming** replies (otherwise static-card fallback) |
 | `im:message.reaction:write` | typing indicator |
 
-Optional: `"feishuPro": { "mirrorTerminal": false }` stops mirroring terminal-originated replies to the phone.
+Optional: `"feishuHandoff": { "mirrorTerminal": false }` stops mirroring terminal-originated replies to the phone.
 
 ## Commands
 

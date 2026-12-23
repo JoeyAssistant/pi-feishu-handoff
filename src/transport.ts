@@ -162,7 +162,7 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
             createTime: msg.createTime,
           };
           void Promise.resolve(events.onMessage?.(inbound)).catch((error) => {
-            console.error("[feishu-pro] inbound handler failed:", error);
+            console.error("[feishu-handoff] inbound handler failed:", error);
           });
         },
         cardAction: (evt) => {
@@ -174,7 +174,7 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
               operatorOpenId: evt.operator.openId,
               value: unwrapActionValue(evt.action.value),
             }),
-          ).catch((error) => console.error("[feishu-pro] card action handler failed:", error));
+          ).catch((error) => console.error("[feishu-handoff] card action handler failed:", error));
         },
         botAdded: (evt) => {
           void Promise.resolve(events.onBotAdded?.(evt.chatId, evt.operator.openId)).catch(() => {});
@@ -183,7 +183,7 @@ export function createTransport(config: FeishuConfig, events: TransportEvents): 
         reconnected: () => setState("connected"),
         error: (error) => {
           // Surface but do not crash: the SDK keeps reconnecting on its own.
-          console.error(`[feishu-pro] channel error ${error.code}: ${error.message}`);
+          console.error(`[feishu-handoff] channel error ${error.code}: ${error.message}`);
         },
       });
       connecting = ch;

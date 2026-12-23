@@ -67,7 +67,7 @@ async function handle(msg: any) {
   const t0 = Date.now();
   while (!started && Date.now() - t0 < 30_000) await sleep(250);
   log(started ? "✅ /feishu start reported connected" : "❌ not connected within 30s");
-  const lock = join(homedir(), ".pi", "agent", "feishu-pro");
+  const lock = join(homedir(), ".pi", "agent", "feishu-handoff");
   const lockFile = existsSync(lock) && (await import("node:fs")).readdirSync(lock).find((f) => f.startsWith("gateway-"));
   if (lockFile) log("lock:", readFileSync(join(lock, lockFile), "utf8"));
   // keep alive a bit to confirm the WS stays connected, then shut down

@@ -6,8 +6,8 @@
  * No I/O here except through the injected `deps`, so everything is unit-testable.
  */
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { STATE_DIR } from "./config.js";
 import type { InboundMessage } from "./transport.js";
 import type { FeishuConfig } from "./config.js";
 import type { ImageAttachment } from "./runs.js";
@@ -151,7 +151,7 @@ export function writeJsonAtomic(path: string, data: unknown): void {
   renameSync(tmp, path);
 }
 
-export const STATE_FILE = join(process.env.PI_FEISHU_PRO_HOME || join(homedir(), ".pi", "agent", "feishu-pro"), "state.json");
+export const STATE_FILE = join(STATE_DIR, "state.json");
 
 /** Simple on-disk seen-set with TTL for message dedupe across restarts (Feishu redelivers for up to 6h). */
 export class SeenMessages {

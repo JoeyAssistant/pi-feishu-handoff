@@ -11,7 +11,7 @@ import { buildCard } from "../src/render.js";
 
 const chatId = process.argv[2];
 if (!chatId) { console.error("usage: npx tsx scripts/probe2.ts <oc_chat_id>"); process.exit(1); }
-const creds = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "feishu-pro", "credentials.json"), "utf8"));
+const creds = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "feishu-handoff", "credentials.json"), "utf8"));
 const client = new Lark.Client({ appId: creds.appId, appSecret: creds.appSecret, appType: Lark.AppType.SelfBuild, domain: Lark.Domain.Feishu, loggerLevel: Lark.LoggerLevel.warn });
 
 const t0 = Date.now();
