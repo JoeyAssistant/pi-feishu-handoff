@@ -97,6 +97,7 @@ From Feishu:
 | `/stop` `/queue` `/clear` | control the run and the queue |
 | `/new` `/resume [n\|name]` `/name <n>` | sessions |
 | `/model [provider/model]` | model |
+| `/reload` | reload extensions, skills and config (keeps the current session) |
 
 Tools the model can call: `feishu_send` (markdown), `feishu_send_file` (image/file).
 

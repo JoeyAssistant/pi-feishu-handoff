@@ -454,6 +454,14 @@ export default function (pi: ExtensionAPI) {
           }
           return await send("当前没有正在运行的任务。");
         }
+        case "reload": {
+          if (!ctx || !("reload" in ctx)) return await send("当前模式不支持重新加载。");
+          if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop。");
+          // The reload rebuilds extensions (new instance, new transport), so ack first.
+          await send("🔁 正在重新加载扩展与配置（会话保留）…");
+          await (ctx as unknown as { reload: () => Promise<void> }).reload();
+          return;
+        }
         case "queue": {
           const n = rt!.router.queuedCount(chatId);
           return await send(n ? `排队中：${n} 条` : "队列为空。");

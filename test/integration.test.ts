@@ -36,12 +36,16 @@ function makePi() {
       switchedTo.push(path);
       return { cancelled: false };
     },
+    reload: async () => {
+      reloaded++;
+    },
   };
   let confirmAnswer = true;
   const switchedTo: string[] = [];
   const setModelCalls: unknown[] = [];
   const notes: string[] = [];
   let aborted = false;
+  let reloaded = 0;
   const api: any = {
     on(name: string, h: Handler) {
       (events[name] ??= []).push(h);
@@ -77,7 +81,7 @@ function makePi() {
       return aborted;
     },
   };
-  return { api, commands, tools, sent, notes, ctx, events, switchedTo, setModelCalls, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get aborted() { return aborted; } };
+  return { api, commands, tools, sent, notes, ctx, events, switchedTo, setModelCalls, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get reloaded() { return reloaded; }, get aborted() { return aborted; } };
 }
 
 // Fake the transport module before the extension imports it.
@@ -456,6 +460,28 @@ describe("integration (real index.ts, fake transport)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
 }, 20_000);
+
+  it("/reload rebuilds extensions when idle, refuses while busy, and is owner-only", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      pi.setIdle(false);
+      await inboundHandler!(msg({ text: "/reload" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.reloaded).toBe(0);
+      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("请先 /stop");
+      pi.setIdle(true);
+      await inboundHandler!(msg({ text: "/reload", senderId: "ou_stranger" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.reloaded).toBe(0);
+      expect(recorded.some((r) => r.op === "text" && r.args[1].includes("Owner"))).toBe(true);
+      await inboundHandler!(msg({ text: "/reload" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.reloaded).toBe(1);
+      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("重新加载");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("/model lists the catalog and switches by provider/id or bare id", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
