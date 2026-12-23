@@ -261,7 +261,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
           // Re-open as a static card carrying everything so far.
           void queue.run(() => openStaticCard()).then(() => flush()).catch(() => {});
         } else if (!isRetriable(e.kind)) {
-          console.error("[feishu-pro] flush failed:", e.message);
+          console.error("[feishu-handoff] flush failed:", e.message);
         }
       })
       .finally(() => {
@@ -342,7 +342,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
       });
     } catch (error) {
       const e = classifyError(error);
-      if (e.kind !== "target_revoked") console.error("[feishu-pro] finalize failed:", e.message);
+      if (e.kind !== "target_revoked") console.error("[feishu-handoff] finalize failed:", e.message);
       // Never leave the user without an answer.
       const text = (answer || label(finalPhase)).trim();
       for (let i = 0; i < text.length; i += 3500) {
@@ -408,7 +408,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
       const e = classifyError(error);
       degrade(`无法建卡 (${e.kind}: ${e.message})`, "text");
       readyResolve(); // text mode needs no card; finalize will send the text
-      if (e.kind !== "target_revoked") console.error("[feishu-pro] open card failed:", e.message);
+      if (e.kind !== "target_revoked") console.error("[feishu-handoff] open card failed:", e.message);
     });
 
   return session;

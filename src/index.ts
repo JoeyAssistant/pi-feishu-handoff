@@ -23,7 +23,7 @@ import type { CardAction, InboundMessage, LarkTransport } from "./transport.js";
 import { createTransport } from "./transport.js";
 
 const MEDIA_DIR = join(STATE_DIR, "media");
-const DAEMON_ENV = "PI_FEISHU_PRO_DAEMON";
+const DAEMON_ENV = "PI_FEISHU_HANDOFF_DAEMON";
 const REACTION_TYPING = "Typing";
 
 interface PersistedState {
@@ -52,7 +52,7 @@ interface Runtime {
 
 export default function (pi: ExtensionAPI) {
   const dbg = (...a: unknown[]) => {
-    if (!process.env.PI_FEISHU_PRO_DEBUG) return;
+    if (!process.env.PI_FEISHU_HANDOFF_DEBUG) return;
     try {
       appendFileSync(join(STATE_DIR, "debug.log"), `${new Date().toISOString()} ${a.join(" ")}\n`);
     } catch {
@@ -60,9 +60,9 @@ export default function (pi: ExtensionAPI) {
     }
   };
   dbg("factory loaded");
-  pi.registerFlag("feishu-pro-app-id", { description: "飞书 App ID", type: "string", default: "" });
-  pi.registerFlag("feishu-pro-app-secret", { description: "飞书 App Secret", type: "string", default: "" });
-  pi.registerFlag("feishu-pro-domain", { description: "feishu | lark", type: "string", default: "" });
+  pi.registerFlag("feishu-handoff-app-id", { description: "飞书 App ID", type: "string", default: "" });
+  pi.registerFlag("feishu-handoff-app-secret", { description: "飞书 App Secret", type: "string", default: "" });
+  pi.registerFlag("feishu-handoff-domain", { description: "feishu | lark", type: "string", default: "" });
 
   let rt: Runtime | null = null;
 
@@ -80,10 +80,10 @@ export default function (pi: ExtensionAPI) {
 
   const notify = (ctx: ExtensionContext | null, message: string, level: "info" | "warning" | "error" = "info") => {
     if (ctx?.hasUI) ctx.ui.notify(`📱 ${message}`, level);
-    else console.error(`[feishu-pro] ${message}`);
+    else console.error(`[feishu-handoff] ${message}`);
   };
   const setStatus = (ctx: ExtensionContext | null, text: string | undefined) => {
-    if (ctx?.mode === "tui") ctx.ui.setStatus("feishu-pro", text);
+    if (ctx?.mode === "tui") ctx.ui.setStatus("feishu-handoff", text);
   };
 
   /** Remember which session this process is serving, both in state.json and in the lock record. */
@@ -124,7 +124,7 @@ export default function (pi: ExtensionAPI) {
     return connecting;
   };
   const connectInner = async (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
-    const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string, appSecret: pi.getFlag("feishu-pro-app-secret") as string, domain: pi.getFlag("feishu-pro-domain") as string } });
+    const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string, appSecret: pi.getFlag("feishu-handoff-app-secret") as string, domain: pi.getFlag("feishu-handoff-domain") as string } });
     assertConfigured(cfg);
     if (rt?.transport?.state === "connected") return "already";
 
@@ -249,7 +249,7 @@ export default function (pi: ExtensionAPI) {
         reclaimTimer.unref?.();
         return;
       }
-      const cfg = rt?.cfg ?? loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
+      const cfg = rt?.cfg ?? loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
       const holder = readLock(cfg.appId);
       if (holder && holder.pid !== process.pid) {
         reclaimTimer = setTimeout(tick, 5_000);
@@ -264,7 +264,7 @@ export default function (pi: ExtensionAPI) {
       if (target && target !== current) {
         dbg(`reclaim: following session ${target}`);
         // switchSession reloads the runtime from disk (fresh view of what the TUI wrote);
-        // the new instance auto-connects because PI_FEISHU_PRO_DAEMON=1.
+        // the new instance auto-connects because PI_FEISHU_HANDOFF_DAEMON=1.
         pi.sendUserMessage("/feishu-follow", { expandPromptTemplates: true });
         return;
       }
@@ -389,7 +389,7 @@ export default function (pi: ExtensionAPI) {
       writeFileSync(join(MEDIA_DIR, name), buffer, { mode: 0o600 });
       return { data: buffer.toString("base64"), mimeType: sniffImageMime(buffer) };
     } catch (error) {
-      console.error("[feishu-pro] image download failed:", (error as Error).message);
+      console.error("[feishu-handoff] image download failed:", (error as Error).message);
       return null;
     }
   };
@@ -645,9 +645,9 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
             return;
           }
-          ctx.ui.setStatus("feishu-pro", "飞书连接中…");
+          ctx.ui.setStatus("feishu-handoff", "飞书连接中…");
           // Phone → desk: if a daemon is serving another session, offer to continue it here.
-          const cfgNow = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
+          const cfgNow = loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
           const holder = readLock(cfgNow.appId);
           const theirs = holder?.role === "rpc" ? holder.sessionFile ?? loadState().lastSessionFile : loadState().lastSessionFile;
           const mine = ctx.sessionManager.getSessionFile();
@@ -678,7 +678,7 @@ export default function (pi: ExtensionAPI) {
               ctx.ui.notify(`📱 飞书已连接 (${rt!.role})。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
             }
           } catch (error) {
-            ctx.ui.setStatus("feishu-pro", undefined);
+            ctx.ui.setStatus("feishu-handoff", undefined);
             ctx.ui.notify((error as Error).message, "error");
           }
           return;
@@ -771,7 +771,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── daemon management (macOS launchd / Linux systemd) ─────────────────────
-  const daemonLabel = "com.joeyassistant.pi-feishu-pro";
+  const daemonLabel = "com.joeyassistant.pi-feishu-handoff";
   const entryPath = new URL(import.meta.url).pathname;
 
   const installDaemon = async (ctx: ExtensionContext) => {
@@ -792,7 +792,7 @@ export default function (pi: ExtensionAPI) {
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>${DAEMON_ENV}</key><string>1</string>
-    <key>PI_FEISHU_PRO_DEBUG</key><string>1</string>
+    <key>PI_FEISHU_HANDOFF_DEBUG</key><string>1</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -822,7 +822,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=${ctx.cwd}
 Environment=${DAEMON_ENV}=1
-Environment=PI_FEISHU_PRO_DEBUG=1
+Environment=PI_FEISHU_HANDOFF_DEBUG=1
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/bash -lc 'tail -f /dev/null | exec "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue -e "${entryPath}"'
 Restart=on-failure
@@ -883,7 +883,7 @@ WantedBy=default.target
       // Holding the lock while switching sessions (/resume, /new): the daemon must follow the new one.
       if (rt.transport) recordSession(ctx);
     }
-    const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-pro-app-id") as string } });
+    const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
     const handoffFile = join(STATE_DIR, "handoff.json");
     let handoff: { parked?: unknown[]; wasConnected?: boolean; at?: number } = {};
     if (event.reason === "new" || event.reason === "resume") {

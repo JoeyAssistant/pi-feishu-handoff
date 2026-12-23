@@ -13,10 +13,10 @@
  * most once per HEARTBEAT_MS.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { STATE_DIR } from "./config.js";
 
-export const LOCK_DIR = process.env.PI_FEISHU_PRO_HOME || join(homedir(), ".pi", "agent", "feishu-pro");
+export const LOCK_DIR = STATE_DIR;
 export const HEARTBEAT_MS = 5_000;
 export const STALE_MS = 20_000;
 
