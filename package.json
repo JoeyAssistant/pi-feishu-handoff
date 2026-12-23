@@ -1,20 +1,42 @@
 {
-  "name": "pi-feishu-pro",
+  "name": "pi-feishu-handoff",
   "version": "0.1.0",
-  "description": "Feishu/Lark as the mobile face of your pi coding agent: CardKit streaming replies with live status (model · elapsed · tokens), terminal↔phone handoff, 24/7 daemon, image/file support.",
+  "description": "Handoff between your terminal and your phone: Feishu/Lark as the mobile face of your pi coding agent: CardKit streaming replies with live status (model · elapsed · tokens), terminal↔phone handoff, 24/7 daemon, image/file support.",
   "license": "MIT",
-  "keywords": ["pi-package", "pi", "pi-extension", "feishu", "lark", "cardkit", "bot", "chat-bridge", "mobile"],
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "feishu",
+    "lark",
+    "cardkit",
+    "bot",
+    "chat-bridge",
+    "mobile"
+  ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/JoeyAssistant/pi-feishu-pro.git"
+    "url": "git+https://github.com/JoeyAssistant/pi-feishu-handoff.git"
   },
-  "homepage": "https://github.com/JoeyAssistant/pi-feishu-pro",
-  "bugs": { "url": "https://github.com/JoeyAssistant/pi-feishu-pro/issues" },
+  "homepage": "https://github.com/JoeyAssistant/pi-feishu-handoff",
+  "bugs": {
+    "url": "https://github.com/JoeyAssistant/pi-feishu-handoff/issues"
+  },
   "type": "module",
   "main": "src/index.ts",
-  "files": ["src", "README.md", "README.zh-CN.md", "LICENSE", "CHANGELOG.md", "docs", "scripts"],
+  "files": [
+    "src",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs",
+    "scripts"
+  ],
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": [
+      "./src/index.ts"
+    ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -28,7 +50,9 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "peerDependenciesMeta": {
-    "@earendil-works/pi-coding-agent": { "optional": true }
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",

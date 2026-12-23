@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 
 const cwd = process.argv[2] ?? process.cwd();
-const label = "com.joeyassistant.pi-feishu-pro";
+const label = "com.joeyassistant.pi-feishu-handoff";
 const stateDir = join(homedir(), ".pi", "agent", "feishu-pro");
 const entry = new URL("../src/index.ts", import.meta.url).pathname;
 const piBin = join(homedir(), ".pi", "agent", "bin", "pi");

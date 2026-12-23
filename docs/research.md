@@ -1,6 +1,6 @@
 # Research: Pi × Feishu bridges (Dec 2026)
 
-Before writing pi-feishu-pro I audited every Pi↔Feishu bridge on npm and the major multi-agent bridges on GitHub. This note records what each does well, what breaks, and what I kept. Line numbers refer to the versions listed.
+Before writing pi-feishu-handoff I audited every Pi↔Feishu bridge on npm and the major multi-agent bridges on GitHub. This note records what each does well, what breaks, and what I kept. Line numbers refer to the versions listed.
 
 ## The field
 
@@ -36,7 +36,7 @@ Full audit in the session transcript; the four that hurt:
 - **@hwj123weijian**: typing reaction as acknowledgement; queue position visible to the user.
 - **pi-feishu-notify**: cross-process inbox idea (not needed once the gateway lock guarantees a single owner).
 
-## What pi-feishu-pro does differently
+## What pi-feishu-handoff does differently
 
 - **Run-scoped routing instead of per-chat sessions.** For one person, the "session" is the person's work, not the chat window. Feishu messages go into the *current* session with `sendUserMessage()`, so the terminal shows them and context is never split. Terminal turns are mirrored to the phone. This removes the whole class of "which chat owns this session" problems; the gateway lock guarantees one WebSocket owner.
 - **Queue cards.** The queued prompt is visible the instant it arrives, and the same card becomes the reply.

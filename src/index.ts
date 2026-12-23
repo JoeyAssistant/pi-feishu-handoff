@@ -1,5 +1,5 @@
 /**
- * pi-feishu-pro — Feishu as the mobile face of your pi session.
+ * pi-feishu-handoff — one pi session, two faces: your terminal and your phone (via Feishu/Lark).
  *
  * One brain, two faces. Feishu messages are injected into the *current* pi
  * session with `pi.sendUserMessage()`, so the terminal shows them and the model
@@ -501,7 +501,7 @@ export default function (pi: ExtensionAPI) {
     const t = rt.transport;
     const run = rt.router.activeRun;
     const lines = [
-      "**📱 pi-feishu-pro 状态**",
+      "**📱 pi-feishu-handoff 状态**",
       `- 连接: ${t.state} (${rt.cfg.domain})`,
       `- 持有者: ${rt!.role === "tui" ? "终端 pi" : "后台 daemon"} · pid ${process.pid}`,
       `- 模型: \`${ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown"}\` · thinking ${pi.getThinkingLevel()}`,
@@ -816,7 +816,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (process.platform === "linux") {
       const unit = `[Unit]
-Description=pi-feishu-pro daemon
+Description=pi-feishu-handoff daemon
 After=network-online.target
 
 [Service]
