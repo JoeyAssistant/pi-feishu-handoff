@@ -36,6 +36,8 @@ export interface FeishuConfig {
   autoStart: boolean;
   /** Mirror terminal-originated replies to the bound Feishu chat (💻 来自终端). Default true. */
   mirrorTerminal: boolean;
+  /** Mirror agent-originated runs (custom messages injected by extensions such as pi-mesh) to the bound chat with a 🤖 badge. Default false. */
+  mirrorAgentRuns: boolean;
   /** Reply language for Feishu-originated prompts (empty = no instruction). Default "zh-CN". */
   language: string;
   /** Mobile-friendly brevity instruction for Feishu-originated prompts. */
@@ -182,6 +184,7 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
     showThinking: asBool(merged.showThinking ?? merged.show_thinking, false),
     autoStart: asBool(merged.autoStart ?? merged.auto_start, false),
     mirrorTerminal: asBool(merged.mirrorTerminal ?? merged.mirror_terminal, true),
+    mirrorAgentRuns: asBool(merged.mirrorAgentRuns ?? merged.mirror_agent_runs, false),
     language: typeof merged.language === "string" ? merged.language.trim() : "zh-CN",
     mobileStyle: asBool(merged.mobileStyle ?? merged.mobile_style, true),
   };

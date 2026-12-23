@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.1.0 — 2026-12-21
+All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); headings use `## [version] - YYYY-MM-DD` so pi can surface "Extension Updates".
+
+## [Unreleased]
+
+### Added
+- Run identity: runs started by another extension's custom message (agent-originated, e.g. pi-mesh peer requests) are recognised via `before_agent_start.messageType === "custom"` and are **not mirrored to Feishu** by default; status shows `🤖 <agent> 的请求 · 不镜像到飞书`. New setting `mirrorAgentRuns` (default `false`) mirrors them with a `🤖 来自 <agent> → 本节点` badge when you want to watch agent-to-agent traffic.
+- Tests for both behaviours (62 total).
+
+## [0.1.0] - 2026-12-21
 
 First release.
 
