@@ -49,6 +49,8 @@ export const COMMANDS: Record<string, { usage: string; description: string; owne
   model: { usage: "/model [provider/model]", description: "查看或切换模型", ownerOnly: true },
   reload: { usage: "/reload", description: "重新加载扩展、skills 与配置（保留当前会话）", ownerOnly: true },
   stop: { usage: "/stop", description: "中止当前运行", ownerOnly: true },
+  ctx: { usage: "/ctx", description: "查看上下文占用（token / 窗口 / 百分比）" },
+  compact: { usage: "/compact [重点保留什么]", description: "压缩上下文（可选：告诉模型重点保留什么）", ownerOnly: true },
   queue: { usage: "/queue", description: "查看排队中的消息" },
   clear: { usage: "/clear", description: "清空排队中的消息", ownerOnly: true },
   bind: { usage: "/bind <6位码>", description: "绑定Owner（首次使用时终端会显示绑定码）", ownerOnly: false },

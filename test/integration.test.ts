@@ -19,6 +19,7 @@ function makePi() {
   const tools = new Map<string, any>();
   const sent: any[] = [];
   let idle = true;
+  const compactCalls: any[] = [];
   const ctx: any = {
     hasUI: true,
     mode: "tui",
@@ -38,6 +39,11 @@ function makePi() {
     },
     reload: async () => {
       reloaded++;
+    },
+    getContextUsage: () => ({ tokens: 90_000, contextWindow: 200_000, percent: 45 }),
+    compact: (opts: any) => {
+      compactCalls.push(opts);
+      setTimeout(() => opts.onComplete?.({ tokensBefore: 90_000, estimatedTokensAfter: 12_000, summary: "…".repeat(50) }), 5);
     },
   };
   let confirmAnswer = true;
@@ -81,7 +87,7 @@ function makePi() {
       return aborted;
     },
   };
-  return { api, commands, tools, sent, notes, ctx, events, switchedTo, setModelCalls, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get reloaded() { return reloaded; }, get aborted() { return aborted; } };
+  return { api, commands, tools, sent, notes, ctx, events, switchedTo, setModelCalls, compactCalls, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get reloaded() { return reloaded; }, get aborted() { return aborted; } };
 }
 
 // Fake the transport module before the extension imports it.
@@ -497,6 +503,25 @@ describe("integration (real index.ts, fake transport)", () => {
       await inboundHandler!(msg({ text: "/model glm-4.6" }));
       await new Promise((r) => setTimeout(r, 10));
       expect(pi.setModelCalls[1]).toMatchObject({ provider: "zai-coding-cn", id: "glm-4.6" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("/ctx shows usage and /compact reports before → after", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await inboundHandler!(msg({ text: "/ctx" }));
+      await new Promise((r) => setTimeout(r, 10));
+      const ctxMsg = recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n");
+      expect(ctxMsg).toContain("45.0%");
+      expect(ctxMsg).toContain("90k / 200k tok");
+      await inboundHandler!(msg({ text: "/compact 重点保留路由相关决策" }));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(pi.compactCalls[0].customInstructions).toBe("重点保留路由相关决策");
+      const done = recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n");
+      expect(done).toContain("压缩完成");
+      expect(done).toContain("90k → 12k tok");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
