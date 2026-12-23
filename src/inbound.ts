@@ -140,7 +140,7 @@ export function renderHelp(owner: boolean): string {
   const rows = Object.entries(COMMANDS)
     .filter(([, c]) => owner || !c.ownerOnly)
     .map(([, c]) => `- \`${c.usage}\` — ${c.description}`);
-  return ["**pi-feishu-pro 命令**", ...rows, "", "直接发消息即可与当前 pi 会话对话；支持图片。"].join("\n");
+  return ["**pi-feishu-handoff 命令**", ...rows, "", "直接发消息即可与当前 pi 会话对话；支持图片。"].join("\n");
 }
 
 /** Persist a small JSON file atomically (used for owner + dedupe + binding codes). */

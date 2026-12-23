@@ -1,4 +1,4 @@
-# pi-feishu-pro
+# pi-feishu-handoff
 
 [中文说明](README.zh-CN.md)
 
@@ -19,7 +19,7 @@
 ├── 🔧 工具调用 (5) ───────────────────────────────────────────────────────────┤
 │   ✓ `read`  src/runs.ts · 8ms          ✓ `bash` npm test · 1.2s             │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ 📱 来自飞书 · 会话「feishu bridge」 · …/pi-feishu-pro                         │
+│ 📱 来自飞书 · 会话「feishu bridge」 · …/pi-feishu-handoff                         │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -27,7 +27,7 @@
 
 I used the existing Feishu bridges for pi and hit the same wall every time: replies landing in the wrong chat, the queue wedging after a retry, the whole pi process crashing when someone recalled a message. So I audited them (see `docs/research.md`), kept what was good, and rebuilt the parts that were not.
 
-| | pi-feishu-pro | pi-feishu | pi-feishu-bridge | @nsyan/feishu | pi-feishu-link |
+| | pi-feishu-handoff | pi-feishu | pi-feishu-bridge | @nsyan/feishu | pi-feishu-link |
 |---|---|---|---|---|---|
 | Reply routing | **run-scoped, origin-tagged** | guesses "last active chat" | single shared session | per-chat pool | per-chat |
 | Settle signal | `agent_settled` | `agent_end` (wedges on retry) | — | — | — |
@@ -43,8 +43,8 @@ I used the existing Feishu bridges for pi and hit the same wall every time: repl
 ## Install
 
 ```bash
-pi install ./path/to/pi-feishu-pro      # from a clone
-# or, once published: pi install npm:pi-feishu-pro
+pi install ./path/to/pi-feishu-handoff      # from a clone
+# or, once published: pi install npm:pi-feishu-handoff
 ```
 
 Put credentials somewhere secret (0600, never in a repo):

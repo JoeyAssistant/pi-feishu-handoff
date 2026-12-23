@@ -1,4 +1,4 @@
-# pi-feishu-pro
+# pi-feishu-handoff
 
 **把飞书变成 [pi](https://pi.dev) 编码 Agent 的移动端脸面。** 一个大脑，两张脸：终端里的会话和手机上的对话是同一段上下文。
 
@@ -17,7 +17,7 @@
 ├── 🔧 工具调用 (5) ───────────────────────────────────────────────────────────┤
 │   ✓ `read`  src/runs.ts · 8ms          ✓ `bash` npm test · 1.2s             │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ 📱 来自飞书 · 会话「feishu bridge」 · …/pi-feishu-pro                         │
+│ 📱 来自飞书 · 会话「feishu bridge」 · …/pi-feishu-handoff                         │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -25,7 +25,7 @@
 
 我用过现有的 pi 飞书桥（pi-feishu 等），每次都撞同一堵墙：回复串到别的聊天窗口、一次重试后队列就卡死、有人撤回消息整个 pi 进程崩溃。于是我把市面上所有桥都审计了一遍（见 [`docs/research.md`](docs/research.md)），留下好的部分，重写了出问题的部分。
 
-| | pi-feishu-pro | pi-feishu | pi-feishu-bridge | @nsyan/feishu | pi-feishu-link |
+| | pi-feishu-handoff | pi-feishu | pi-feishu-bridge | @nsyan/feishu | pi-feishu-link |
 |---|---|---|---|---|---|
 | 回复路由 | **run 级绑定，origin 标签** | 猜"最后一个活跃聊天" | 单会话共享 | 每聊天一个池 | 每聊天 |
 | 结束信号 | `agent_settled` | `agent_end`（重试即卡死） | — | — | — |
@@ -41,8 +41,8 @@
 ## 安装
 
 ```bash
-pi install ./pi-feishu-pro        # 从克隆目录
-# 发布后：pi install npm:pi-feishu-pro
+pi install ./pi-feishu-handoff        # 从克隆目录
+# 发布后：pi install npm:pi-feishu-handoff
 ```
 
 凭证放一个不会进仓库的地方（0600）：
