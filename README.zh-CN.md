@@ -95,6 +95,7 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 | `/stop` `/queue` `/clear` | 控制运行与队列 |
 | `/new` `/resume [n\|名称]` `/name <n>` | 会话管理 |
 | `/model [provider/model]` | 模型 |
+| `/reload` | 重新加载扩展、skills 与配置（保留当前会话） |
 
 模型可调用的工具：`feishu_send`（markdown）、`feishu_send_file`（图片/文件）。
 

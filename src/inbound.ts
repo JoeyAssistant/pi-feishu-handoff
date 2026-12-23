@@ -47,6 +47,7 @@ export const COMMANDS: Record<string, { usage: string; description: string; owne
   resume: { usage: "/resume [序号|名称]", description: "列出会话 / 切换到某个会话", ownerOnly: true },
   name: { usage: "/name <名称>", description: "给当前会话命名", ownerOnly: true },
   model: { usage: "/model [provider/model]", description: "查看或切换模型", ownerOnly: true },
+  reload: { usage: "/reload", description: "重新加载扩展、skills 与配置（保留当前会话）", ownerOnly: true },
   stop: { usage: "/stop", description: "中止当前运行", ownerOnly: true },
   queue: { usage: "/queue", description: "查看排队中的消息" },
   clear: { usage: "/clear", description: "清空排队中的消息", ownerOnly: true },
