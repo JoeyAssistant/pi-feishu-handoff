@@ -489,6 +489,32 @@ describe("integration (real index.ts, fake transport)", () => {
     }
   });
 
+  it("/reload in headless mode (no reload() on ctx) acks and restarts via SIGTERM; busy refuses", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    const kills: [number, string][] = [];
+    const realKill = process.kill;
+    (process as unknown as { kill: (p: number, s: string) => boolean }).kill = (p, s) => { kills.push([p, s]); return true; };
+    try {
+      const ctx = pi.ctx as Record<string, unknown>;
+      const hadReload = "reload" in ctx;
+      delete ctx.reload;
+      pi.setIdle(false);
+      await inboundHandler!(msg({ text: "/reload" }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(kills).toHaveLength(0);
+      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("请先 /stop");
+      pi.setIdle(true);
+      await inboundHandler!(msg({ text: "/reload" }));
+      await new Promise((r) => setTimeout(r, 1100));
+      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("daemon 正在重启");
+      expect(kills).toEqual([[process.pid, "SIGTERM"]]);
+      if (hadReload) (ctx as { reload?: unknown }).reload = async () => { /* restore */ };
+    } finally {
+      (process as unknown as { kill: typeof realKill }).kill = realKill;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("/model lists the catalog and switches by provider/id or bare id", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
     try {

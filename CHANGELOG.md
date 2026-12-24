@@ -5,7 +5,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ## [Unreleased]
 
 ### Added
-- Feishu command `/reload` (owner-only, idle-only): reloads extensions, skills and config while keeping the current session; replies `🔁 正在重新加载扩展与配置（会话保留）…`.
+- Feishu command `/reload` (owner-only, idle-only). In the TUI it reloads extensions in place; **in rpc/daemon mode it restarts the daemon via graceful SIGTERM (exit 143) so launchd brings it back with `--continue`** — new code and settings, same session, Feishu reconnects on its own. pi only exposes `reload()` on command contexts, which never exist headless, so this is the only in-band path.
+- Known: `/new` and `/resume` from Feishu have the same headless limitation (`newSession`/`switchSession` are command-context-only); they still work from the TUI via `/feishu`.
 - Run identity: runs started by another extension's custom message (agent-originated, e.g. pi-mesh peer requests) are recognised via `before_agent_start.messageType === "custom"` and are **not mirrored to Feishu** by default; status shows `🤖 <agent> 的请求 · 不镜像到飞书`. New setting `mirrorAgentRuns` (default `false`) mirrors them with a `🤖 来自 <agent> → 本节点` badge when you want to watch agent-to-agent traffic.
 - Tests for both behaviours (62 total).
 

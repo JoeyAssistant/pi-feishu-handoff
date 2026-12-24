@@ -467,11 +467,19 @@ export default function (pi: ExtensionAPI) {
           return await send("当前没有正在运行的任务。");
         }
         case "reload": {
-          if (!ctx || !("reload" in ctx)) return await send("当前模式不支持重新加载。");
+          if (!ctx) return await send("当前没有可用的会话上下文。");
           if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop。");
-          // The reload rebuilds extensions (new instance, new transport), so ack first.
-          await send("🔁 正在重新加载扩展与配置（会话保留）…");
-          await (ctx as unknown as { reload: () => Promise<void> }).reload();
+          if ("reload" in ctx) {
+            // TUI command context: rebuild extensions in place.
+            await send("🔁 正在重新加载扩展与配置（会话保留）…");
+            await (ctx as unknown as { reload: () => Promise<void> }).reload();
+            return;
+          }
+          // rpc/daemon mode: pi exposes reload()/newSession()/switchSession() only on *command* contexts,
+          // which never exist headless. A graceful self-SIGTERM makes rpc-mode dispose cleanly (exit 143),
+          // launchd restarts us with --continue: new code + settings, same session, Feishu auto-reconnects.
+          await send("🔁 daemon 正在重启以重新加载（会话保留，约 10 秒后飞书自动重连）…");
+          setTimeout(() => { try { process.kill(process.pid, "SIGTERM"); } catch { process.exit(143); } }, 800).unref?.();
           return;
         }
         case "ctx": {
