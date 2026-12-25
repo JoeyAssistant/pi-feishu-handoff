@@ -976,7 +976,15 @@ WantedBy=default.target
     dbg(`wantAuto=${wantAuto} steal=${steal} handoff=${JSON.stringify(handoff).slice(0, 80)} transport=${rt?.transport?.state ?? "none"}`);
     if (!wantAuto || rt?.transport) return;
     try {
-      await connect(ctx, { steal: !!steal });
+      const outcome = await connect(ctx, { steal: !!steal });
+      if (outcome.startsWith("busy")) {
+        // The lock is held by someone else (a stale process that has not released yet, or the TUI).
+        // Do not claim success: say so, and — as the daemon — keep trying to reclaim it.
+        dbg(`auto-connect busy role=${rt?.role ?? "rpc"} holder=${outcome.slice(6, 80)}`);
+        notify(ctx, `飞书暂时被另一进程占用（${outcome.slice(6, 60)}），等待其释放后自动接管`, "warning");
+        scheduleReclaim();
+        return;
+      }
       dbg(`auto-connect ok role=${rt?.role}`);
       const parked = (handoff.parked as Array<{ chatId: string; text: string; images: ImageAttachment[]; replyTo?: string }> | undefined) ?? [];
       for (const entry of parked) rt!.router.enqueueWithCard(entry, footerFor(ctx, entry.chatId));
