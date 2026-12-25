@@ -567,3 +567,22 @@ describe("integration (real index.ts, fake transport)", () => {
     }
   });
 });
+
+
+describe("stale lock recovery (2026-12-25 regression)", () => {
+  it("a lock owned by a dead pid is stale → acquireLock takes it over instead of reporting busy", async () => {
+    const { acquireLock, readLock } = await import("../src/gateway.js");
+    const fs = await import("node:fs");
+    const dir = mkdtempSync(join(tmpdir(), "fp-lock-"));
+    process.env.PI_FEISHU_HANDOFF_HOME = dir;
+    try {
+      const appId = "cli_0123456789abcdef";
+      fs.writeFileSync(join(dir, `gateway-${appId}.json`), JSON.stringify({ appId, pid: 999_999, token: "t".repeat(32), role: "rpc", cwd: "/tmp", sessionFile: "/tmp/x.jsonl", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), connection: "connected" }));
+      const r = acquireLock(appId, { role: "rpc", cwd: dir, steal: false, sessionFile: "/tmp/y.jsonl" });
+      expect(r.status).toBe("acquired");
+      expect(readLock(appId)?.pid).toBe(process.pid);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

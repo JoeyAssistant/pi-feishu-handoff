@@ -4,6 +4,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+- **Stale-lock takeover lied in the log**: when the Feishu lock was held by another process at startup, `connect()` returned the string `"busy: …"` as a *result* while `session_start` logged `auto-connect ok` and never scheduled a reclaim — the daemon silently stayed offline (seen 2026-12-25 after an old daemon survived its launcher). Now: `auto-connect busy` is logged honestly, the user is notified, and the daemon keeps polling `scheduleReclaim()` until the holder releases or its heartbeat goes stale.
+
 ### Added
 - Feishu command `/reload` (owner-only, idle-only). In the TUI it reloads extensions in place; **in rpc/daemon mode it restarts the daemon via graceful SIGTERM (exit 143) so launchd brings it back with `--continue`** — new code and settings, same session, Feishu reconnects on its own. pi only exposes `reload()` on command contexts, which never exist headless, so this is the only in-band path.
 - Known: `/new` and `/resume` from Feishu have the same headless limitation (`newSession`/`switchSession` are command-context-only); they still work from the TUI via `/feishu`.
