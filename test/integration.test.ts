@@ -734,14 +734,14 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       await pi.commands.get("feishu")!.handler("ops", pi.ctx);
       expect(readLock("cli_00000000000000f1")).toBeNull();
       expect(readLock("cli_00000000000000a2")).not.toBeNull();
-      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8")).feishuHandoff.app).toBe("ops");
+      expect(fs.existsSync(join(dir, "project", ".pi", "settings.json"))).toBe(false); // switching apps writes nothing to the directory
       expect(fakeTransport.state).toBe("connected");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("/feishu <app> connects with that app, remembers it for this session and makes it the directory default", async () => {
+  it("/feishu <app> connects this session with that app and remembers it for this session; nothing is written to the directory", async () => {
     const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
     try {
@@ -749,7 +749,7 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       fs.writeFileSync(join(dir, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
       await pi.commands.get("feishu")!.handler("alpha", pi.ctx);
       expect(fakeTransport.state).toBe("connected");
-      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8"))).toEqual({ feishuHandoff: { app: "alpha" } });
+      expect(fs.existsSync(join(dir, "project", ".pi", "settings.json"))).toBe(false); // the directory is never written
       expect(JSON.parse(fs.readFileSync(join(dir, "bindings.json"), "utf8"))).toMatchObject({ "/tmp/project/s.jsonl": { app: "alpha" } });
       const { readLock } = await import("../src/gateway.js");
       expect(readLock("cli_00000000000000f1")).not.toBeNull();
@@ -759,7 +759,8 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       // An unknown name is refused before anything is written.
       await pi.commands.get("feishu")!.handler("nope", pi.ctx);
       expect(pi.notes.pop()).toContain("没有名为「nope」");
-      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8")).feishuHandoff.app).toBe("alpha");
+      expect(fs.existsSync(join(dir, "project", ".pi", "settings.json"))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(join(dir, "bindings.json"), "utf8"))["/tmp/project/s.jsonl"].app).toBe("alpha"); // the link still stands
       // Completions list the app names alongside the subcommands.
       const completions = pi.commands.get("feishu")!.getArgumentCompletions("") as Array<{ value: string }>;
       expect(completions.map((c) => c.value)).toEqual(["off", "status", "send", "reset", "alpha"]);

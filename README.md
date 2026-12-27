@@ -89,8 +89,8 @@ In the terminal:
 
 | Command | What |
 |---|---|
-| `/feishu` | Connect this session with the directory's default bot (or the default app) and remember the binding. Shows a binding code if no Owner yet; already connected: shows the status. |
-| `/feishu <app>` | Connect with that named app, remember it for this session, and make it the directory's default (writes `app` into `.pi/settings.json`). |
+| `/feishu` | Connect this session with the default app and remember the binding. Shows a binding code if no Owner yet; already connected: shows the status. |
+| `/feishu <app>` | Connect this session with that named app and remember the binding for it (while connected to another app: switch). Nothing is ever written to a directory's settings. |
 | `/feishu off` | Disconnect now and forget this session's binding. |
 | `/feishu status` | Connection, lock holder, owner, model, run, queue |
 | `/feishu send [oc_xxx] <markdown>` | Push something to the bound chat |

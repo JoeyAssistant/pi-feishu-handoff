@@ -729,38 +729,15 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── terminal commands ────────────────────────────────────────────────────
-  /** Merge a few keys into `feishuHandoff` of the project's .pi/settings.json (other keys and files untouched). */
-  const setProjectFeishuSetting = (cwd: string, patch: Record<string, unknown>): string | null => {
-    const file = join(cwd, ".pi", "settings.json");
-    try {
-      let data: Record<string, unknown> = {};
-      if (existsSync(file)) {
-        const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
-      }
-      const section = data.feishuHandoff && typeof data.feishuHandoff === "object" ? { ...(data.feishuHandoff as Record<string, unknown>) } : {};
-      Object.assign(section, patch);
-      data.feishuHandoff = section;
-      mkdirSync(join(file, ".."), { recursive: true });
-      writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o644 });
-      return file;
-    } catch (error) {
-      dbg("setProjectAutoStart failed:", (error as Error).message);
-      return null;
-    }
-  };
-
   /** Remember that *this session* is on Feishu, with the app it is connected to. False: no session file to key by. */
   const rememberBinding = (ctx: ExtensionContext): boolean => setBinding(ctx.sessionManager.getSessionFile(), rt?.cfg.app ?? null);
 
   const connectFromTerminal = async (ctx: ExtensionContext, appName?: string): Promise<void> => {
-    // `/feishu <app>`: that app becomes this directory's default, so a later `/feishu` here needs no name.
     if (appName && !listApps().includes(appName)) {
       const known = listApps();
       ctx.ui.notify(`📱 没有名为「${appName}」的飞书应用。${known.length ? `已有的：${known.join(", ")}。` : ""}在 ${APPS_DIR}/<名字>.json 新建（{"appId":"cli_xxx","appSecret":"xxx"}，权限 0600）。`, "error");
       return;
     }
-    if (appName) setProjectFeishuSetting(ctx.cwd, { app: appName });
     if (rt?.transport?.state === "connected" && !appName) {
       ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
       return;
@@ -806,7 +783,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.registerCommand("feishu", {
-    description: "飞书：/feishu 把这条会话接入飞书 · /feishu <应用名> 用指定应用并设为目录默认 · /feishu off 断开",
+    description: "飞书：/feishu 把这条会话接入飞书 · /feishu <应用名> 换成指定应用 · /feishu off 断开",
     getArgumentCompletions: (prefix: string) => [...["off", "status", "send", "reset"], ...listApps()].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
     handler: async (args, ctx) => {
       const [sub, ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
@@ -861,7 +838,7 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("📱 已清除 Owner 绑定。下一位发消息的人（或 /bind）将成为 Owner。", "info");
           return;
         default:
-          // Anything else is read as an app name: `/feishu alpha` connects with that bot and makes it this directory's default.
+          // Anything else is read as an app name: `/feishu alpha` connects this session with that bot.
           // An unknown name gets the list of the ones that exist, from connectFromTerminal.
           return await connectFromTerminal(ctx, sub);
       }

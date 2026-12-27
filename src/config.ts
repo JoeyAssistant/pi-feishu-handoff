@@ -186,9 +186,9 @@ export interface LoadOptions {
   /** Values supplied via CLI flags (`--feishu-app-id` …). Highest precedence. */
   flags?: { appId?: string; appSecret?: string; domain?: string };
   /**
-   * Which app to use, regardless of any `app` in the settings: a name selects `apps/<name>.json`,
-   * `null` forces the default app, `undefined` follows the settings (project, then global).
-   * A session binding passes its own app here.
+   * Which app to use: a name selects `apps/<name>.json`, `null` (or none) the default credentials
+   * file. A session binding passes its own app here. Settings files carry no app choice — which
+   * bot a session uses is that session's own, never its directory's.
    */
   app?: string | null;
 }
@@ -201,11 +201,9 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
   const globalSettings = readSettingsSection(GLOBAL_SETTINGS, key);
   const projectSettings = readSettingsSection(join(cwd, ".pi", "settings.json"), key);
 
-  // Which app: a flag / env pins the id itself; otherwise a *name* (project, then global) selects
-  // `apps/<name>.json`; no name = the default credentials file. The app file is the lowest layer.
-  const appName = options.app !== undefined
-    ? options.app
-    : asString(projectSettings.app ?? globalSettings.app ?? projectSettings.app_name ?? globalSettings.app_name) || null;
+  // Which app: a flag / env pins the id itself; otherwise a *name* selects `apps/<name>.json`, and
+  // no name = the default credentials file. The app file is the lowest layer.
+  const appName = options.app || null;
   const appFile = appName ? readAppFile(appName) : {};
   const credentials = appName ? {} : readCredentialsFile();
   const merged: RawSettings = { ...appFile, ...credentials, ...globalSettings, ...projectSettings };

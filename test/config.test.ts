@@ -43,52 +43,56 @@ describe("loadConfig: app selection", () => {
     expect(cfg).toMatchObject({ appId: "cli_default00000000", appSecret: "d", app: null });
   });
 
-  it("project `app` picks apps/<name>.json; the name is reported and other settings still apply", async () => {
+  it("a named app (the `app` option) picks apps/<name>.json; the name is reported and other settings still apply", async () => {
     mkdirSync(join(home, "apps"), { recursive: true });
     writeFileSync(join(home, "apps", "alpha.json"), JSON.stringify({ appId: "cli_financial000000", appSecret: "f" }));
     writeFileSync(join(home, "credentials.json"), JSON.stringify({ appId: "cli_default00000000", appSecret: "d" }));
-    settings(project, { app: "alpha", mirrorTerminal: false });
+    settings(project, { mirrorTerminal: false });
     const { loadConfig, listApps } = await fresh();
     expect(listApps()).toEqual(["alpha"]);
-    const cfg = loadConfig({ cwd: project, env: process.env });
+    const cfg = loadConfig({ cwd: project, env: process.env, app: "alpha" });
     expect(cfg).toMatchObject({ appId: "cli_financial000000", appSecret: "f", app: "alpha", mirrorTerminal: false });
+  });
+
+  it("settings files carry no app choice: an `app` there is ignored and the default app is used", async () => {
+    mkdirSync(join(home, "apps"), { recursive: true });
+    writeFileSync(join(home, "apps", "alpha.json"), JSON.stringify({ appId: "cli_financial000000", appSecret: "f" }));
+    writeFileSync(join(home, "credentials.json"), JSON.stringify({ appId: "cli_default00000000", appSecret: "d" }));
+    settings(project, { app: "alpha" });
+    const { loadConfig } = await fresh();
+    expect(loadConfig({ cwd: project, env: process.env })).toMatchObject({ appId: "cli_default00000000", app: null });
   });
 
   it("a flag or env var pins the id regardless of the named app", async () => {
     mkdirSync(join(home, "apps"), { recursive: true });
     writeFileSync(join(home, "apps", "alpha.json"), JSON.stringify({ appId: "cli_financial000000", appSecret: "f" }));
-    settings(project, { app: "alpha" });
     const { loadConfig } = await fresh();
-    expect(loadConfig({ cwd: project, env: process.env, flags: { appId: "cli_flag0000000000", appSecret: "x" } })).toMatchObject({ appId: "cli_flag0000000000" });
-    expect(loadConfig({ cwd: project, env: { ...process.env, FEISHU_APP_ID: "cli_env00000000000" } })).toMatchObject({ appId: "cli_env00000000000" });
+    expect(loadConfig({ cwd: project, env: process.env, app: "alpha", flags: { appId: "cli_flag0000000000", appSecret: "x" } })).toMatchObject({ appId: "cli_flag0000000000" });
+    expect(loadConfig({ cwd: project, env: { ...process.env, FEISHU_APP_ID: "cli_env00000000000" }, app: "alpha" })).toMatchObject({ appId: "cli_env00000000000" });
   });
 
   it("an unknown app name is an error that names the fix", async () => {
-    settings(project, { app: "nope" });
     const { loadConfig } = await fresh();
-    expect(() => loadConfig({ cwd: project, env: process.env })).toThrow(/没有名为「nope」/);
+    expect(() => loadConfig({ cwd: project, env: process.env, app: "nope" })).toThrow(/没有名为「nope」/);
   });
 
   it("a malformed app file is an error, not a silent fallback to the default app", async () => {
     mkdirSync(join(home, "apps"), { recursive: true });
     writeFileSync(join(home, "apps", "broken.json"), JSON.stringify({ appId: "cli_broken00000000" }));
     writeFileSync(join(home, "credentials.json"), JSON.stringify({ appId: "cli_default00000000", appSecret: "d" }));
-    settings(project, { app: "broken" });
     const { loadConfig } = await fresh();
-    expect(() => loadConfig({ cwd: project, env: process.env })).toThrow(/不是可用的应用文件/);
+    expect(() => loadConfig({ cwd: project, env: process.env, app: "broken" })).toThrow(/不是可用的应用文件/);
   });
 });
 
 describe("loadConfig: the `app` option (a session binding)", () => {
-  it("undefined follows the settings, a name selects that app, null forces the default one", async () => {
+  it("a name selects that app; null and undefined both mean the default one", async () => {
     mkdirSync(join(home, "apps"), { recursive: true });
     writeFileSync(join(home, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
-    writeFileSync(join(home, "apps", "ops.json"), JSON.stringify({ appId: "cli_00000000000000a2", appSecret: "o" }));
     writeFileSync(join(home, "credentials.json"), JSON.stringify({ appId: "cli_default00000000", appSecret: "d" }));
-    settings(project, { app: "alpha" });
     const { loadConfig } = await fresh();
-    expect(loadConfig({ cwd: project, env: process.env })).toMatchObject({ appId: "cli_00000000000000f1", app: "alpha" });
-    expect(loadConfig({ cwd: project, env: process.env, app: "ops" })).toMatchObject({ appId: "cli_00000000000000a2", app: "ops" });
+    expect(loadConfig({ cwd: project, env: process.env, app: "alpha" })).toMatchObject({ appId: "cli_00000000000000f1", app: "alpha" });
     expect(loadConfig({ cwd: project, env: process.env, app: null })).toMatchObject({ appId: "cli_default00000000", app: null });
+    expect(loadConfig({ cwd: project, env: process.env })).toMatchObject({ appId: "cli_default00000000", app: null });
   });
 });
