@@ -49,8 +49,10 @@ describe("buildCard", () => {
     const card = buildFinalCard({ phase: "done", strip: { elapsedMs: 5 }, answer: "# Result\nAll good" });
     expect((card.config as Record<string, unknown>).streaming_mode).toBeUndefined();
     expect((card.config as { summary: { content: string } }).summary.content).toBe("Result All good");
-    expect(JSON.stringify(card)).not.toContain('"tag":"button"');
     expect(card.header.template).toBe("green");
+    // The control buttons the caller passes survive into the final card; none passed, none drawn.
+    expect(JSON.stringify(card)).not.toContain('"tag":"button"');
+    expect(JSON.stringify(buildFinalCard({ phase: "done", buttons: [{ text: "🧠 模型", value: { action: "model" } }] }))).toContain('"action":"model"');
   });
 
   it("schema 2.0 constraints: no note/action wrappers, buttons inline with callback behavior", () => {
@@ -70,12 +72,13 @@ describe("buildCard", () => {
     expect(content).toContain("fix" + "\\_" + "\\*" + "glob" + "\\*" + " " + "\\<x\\>");
   });
 
-  it("does not render the stop button once settled", () => {
-    const running = buildCard({ phase: "tool", strip: { elapsedMs: 5 }, buttons: [{ text: "stop", value: { action: "stop" } }] });
-    const done = buildCard({ phase: "done", strip: { elapsedMs: 5 }, buttons: [{ text: "stop", value: { action: "stop" } }] });
-    const hasButton = (c: object) => JSON.stringify(c).includes('"tag":"button"');
-    expect(hasButton(running)).toBe(true);
-    expect(hasButton(done)).toBe(false);
+  it("renders the buttons the caller passes in every phase; the caller drops ⏹ once settled", () => {
+    const stop = [{ text: "stop", value: { action: "stop" } }];
+    const controls = [{ text: "模型", value: { action: "model" } }];
+    const hasButton = (c: object, action: string) => JSON.stringify(c).includes(`"action":"${action}"`);
+    expect(hasButton(buildCard({ phase: "tool", strip: { elapsedMs: 5 }, buttons: stop }), "stop")).toBe(true);
+    expect(hasButton(buildCard({ phase: "done", strip: { elapsedMs: 5 }, buttons: controls }), "stop")).toBe(false);
+    expect(hasButton(buildCard({ phase: "done", strip: { elapsedMs: 5 }, buttons: controls }), "model")).toBe(true);
   });
 });
 

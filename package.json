@@ -1,6 +1,6 @@
 {
   "name": "pi-feishu-handoff",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Handoff between your terminal and your phone: Feishu/Lark as the mobile face of your pi coding agent: CardKit streaming replies with live status (model · elapsed · tokens), terminal↔phone handoff, 24/7 daemon, image/file support.",
   "license": "MIT",
   "keywords": [
