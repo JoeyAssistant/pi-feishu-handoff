@@ -30,8 +30,17 @@ const MEDIA_DIR = join(STATE_DIR, "media");
 const DAEMON_ENV = "PI_FEISHU_HANDOFF_DAEMON";
 /** Status-bar key; hosts may key on it (pi-web does not — it uses the liveness registry). */
 const STATUS_KEY = "feishu-handoff";
-/** pi-web's session-liveness registry: `globalThis["@agegr/pi-web/session-liveness/v1"]`. */
+/**
+ * pi-web's session-liveness registry. pi-web stores it on globalThis under `Symbol.for(key)` — a
+ * string key finds nothing there, and a session that found nothing was recycled as idle.
+ */
 const LIVENESS_REGISTRY_KEY = "@agegr/pi-web/session-liveness/v1";
+const LIVENESS_REGISTRY_SYMBOL = Symbol.for(LIVENESS_REGISTRY_KEY);
+type LivenessRegistry = { register?: (provider: unknown) => () => void };
+function livenessRegistry(): LivenessRegistry | undefined {
+  const g = globalThis as unknown as Record<PropertyKey, LivenessRegistry | undefined>;
+  return g[LIVENESS_REGISTRY_SYMBOL] ?? g[LIVENESS_REGISTRY_KEY];
+}
 const REACTION_TYPING = "Typing";
 
 interface PersistedState {
@@ -113,7 +122,7 @@ export default function (pi: ExtensionAPI) {
   // "I am active", we never keep a process alive ourselves.
   let unregisterLiveness: (() => void) | null = null;
   const registerLiveness = (ctx: ExtensionContext | null) => {
-    const registry = (globalThis as unknown as Record<string, { register?: (p: unknown) => () => void } | undefined>)[LIVENESS_REGISTRY_KEY];
+    const registry = livenessRegistry();
     if (!registry?.register || !ctx) return;
     unregisterLiveness?.();
     unregisterLiveness = registry.register({
@@ -178,7 +187,7 @@ export default function (pi: ExtensionAPI) {
 
     // A pi-web session reports mode "tui" too; its liveness registry is what tells the two apart,
     // and the holder description must not call a pi-web session "the terminal".
-    const inPiWeb = Boolean((globalThis as unknown as Record<string, { register?: unknown } | undefined>)[LIVENESS_REGISTRY_KEY]?.register);
+    const inPiWeb = Boolean(livenessRegistry()?.register);
     const role = (inPiWeb ? "rpc" : ctx?.mode ?? (process.env[DAEMON_ENV] === "1" ? "rpc" : "unknown")) as Runtime["role"];
     const cwd = ctx?.cwd ?? process.cwd();
     // One bot, one pi: a live holder is never displaced. A dead or silent holder loses the lock on its own.

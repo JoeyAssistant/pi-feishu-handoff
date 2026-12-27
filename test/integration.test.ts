@@ -678,8 +678,8 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
   it("under a host with a liveness registry (pi-web): registers while connected, drops on disconnect; status text flows to any host with a status area", async () => {
     const registered: Array<{ name: string; isActive(): boolean }> = [];
     let dropped = 0;
-    const G = globalThis as unknown as Record<string, unknown>;
-    G["@agegr/pi-web/session-liveness/v1"] = {
+    const G = globalThis as unknown as Record<PropertyKey, unknown>;
+    G[Symbol.for("@agegr/pi-web/session-liveness/v1")] = { // how pi-web really stores it
       version: 1,
       register: (p: { name: string; isActive(): boolean }) => { registered.push(p); return () => { dropped++; }; },
       hasActiveProvider: () => registered.length > 0,
@@ -699,7 +699,7 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       expect(dropped).toBe(1);
       expect(statuses.filter(([k]) => k === "feishu-handoff").pop()?.[1]).toBeUndefined();
     } finally {
-      delete G["@agegr/pi-web/session-liveness/v1"];
+      delete G[Symbol.for("@agegr/pi-web/session-liveness/v1")];
       rmSync(dir, { recursive: true, force: true });
     }
   });
