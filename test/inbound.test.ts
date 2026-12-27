@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decide, parseCommand, stripMentions, SeenMessages, type AuthState } from "../src/inbound.js";
+import { COMMANDS, decide, parseCommand, stripMentions, SeenMessages, type AuthState } from "../src/inbound.js";
 import type { InboundMessage } from "../src/transport.js";
 import type { FeishuConfig } from "../src/config.js";
 
@@ -107,7 +107,11 @@ describe("decide", () => {
 
   it("routes slash commands and protects owner-only ones", async () => {
     expect(await decide(msg({ text: "/help" }), deps({ owner: "ou_alice" }))).toMatchObject({ kind: "command", name: "help" });
-    expect(await decide(msg({ text: "/new" }), deps({ owner: "ou_alice", allowlist: ["ou_alice", "ou_bob"] , }, ), )).toMatchObject({ kind: "command", name: "new" });
+    expect(await decide(msg({ text: "/compact" }), deps({ owner: "ou_alice", allowlist: ["ou_alice", "ou_bob"] , }, ), )).toMatchObject({ kind: "command", name: "compact" });
+    // Session lifecycle is the desk's job, not the channel's: these are no longer commands.
+    for (const gone of ["/new", "/resume", "/reload"]) {
+      expect(parseCommand(gone)?.name && COMMANDS[parseCommand(gone)!.name]).toBeUndefined();
+    }
     const denied = await decide(msg({ text: "/stop", senderId: "ou_bob" }), deps({ owner: "ou_alice", allowlist: ["ou_alice", "ou_bob"] }));
     expect(denied).toMatchObject({ kind: "unauthorized" });
   });

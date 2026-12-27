@@ -2,7 +2,9 @@
 
 **把飞书变成 [pi](https://pi.dev) 编码 Agent 的移动端脸面。** 一个大脑，两张脸：终端里的会话和手机上的对话是同一段上下文。
 
-> 逐字流式回复 + 实时状态条（阶段 · 模型 · 耗时 · token）· 终端↔手机无缝接力 · 7×24 后台 daemon · 图片/文件双向 · run 级路由，绝不串台。
+> 逐字流式回复 + 实时状态条（阶段 · 模型 · 耗时 · token）+ 控制按钮（停止 / 模型 / 压缩 / 队列）· 终端↔手机无缝接力 · 图片/文件双向 · run 级路由，绝不串台。
+>
+> **只做通道**：会话启动时（项目配置了就）连上飞书，会话结束就断开；不装 daemon、不管进程生死——会话活多久由宿主决定（终端、pi-web、或 launchd 起的 `pi --mode rpc`）。
 
 ```
 ┌──────────────────────────────── Pi · 回复中 ────────────────────────────────┐
@@ -55,7 +57,9 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 或者 `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`，或者环境变量 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`。
 
-在任意 pi 会话里：`/feishu start`。在飞书给机器人发一条消息，这个人就是 Owner。完成。
+在任意 pi 会话里：**`/feishu`**。它连上飞书，并把 `feishuHandoff.autoStart: true` 写进本项目的 `.pi/settings.json`——以后在这个目录里启动的 pi 都会自己连。在飞书给机器人发一条消息，这个人就是 Owner。完成。
+
+这个项目不想连了：**`/feishu off`**（现在断开，并关掉自动连接）。关掉终端后会话还在不在，不是这个扩展的事——交给 pi-web 或起 `pi --mode rpc` 的那个宿主。
 
 ### 飞书应用配置
 
@@ -81,21 +85,22 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 | 命令 | 作用 |
 |---|---|
-| `/feishu start` | 连接。需要时从 daemon 手里接管锁。无 Owner 时显示绑定码。 |
+| `/feishu` | 连接（需要时从另一个服务同一机器人的 pi 手里接管；无 Owner 时显示绑定码），并把自动连接设为本项目默认。已连接则显示状态。 |
+| `/feishu off` | 现在断开，并关掉本项目的自动连接。 |
 | `/feishu status` | 连接、锁持有者、Owner、模型、运行、队列 |
 | `/feishu send [oc_xxx] <markdown>` | 推送内容到绑定的聊天 |
-| `/feishu install` / `uninstall` | 安装/卸载 launchd（macOS）或 systemd user unit（Linux）daemon：`pi --mode rpc --continue -e <扩展>` |
-| `/feishu stop` / `reset` | 断开 / 清除 Owner |
+| `/feishu reset` | 清除 Owner 绑定 |
 
-飞书里：
+每张回复卡片上——手机端的控制，不用记命令：
 
-| 命令 | 作用 |
+| 按钮 | 作用 |
 |---|---|
-| `/help` `/ping` `/status` `/where` | 信息 |
-| `/stop` `/queue` `/clear` | 控制运行与队列 |
-| `/new` `/resume [n\|名称]` `/name <n>` | 会话管理 |
-| `/model [provider/model]` | 模型 |
-| `/reload` | 重新加载扩展、skills 与配置（保留当前会话） |
+| ⏹ 停止 | 中止当前运行（仅运行中显示） |
+| 🧠 模型 | 可用模型列成按钮，点一个切换 |
+| 🧹 压缩 | 立即压缩上下文，报告压缩前后 token |
+| 📋 队列 | 排队中的消息，带「清空」按钮 |
+
+飞书里保留这些命令作为按钮的键盘版：`/stop` `/model [provider/model]` `/compact` `/queue` `/clear`，以及 `/help` `/ping` `/status` `/bind <码>`。会话的生老病死（`/new` `/resume` `/reload`）归桌面或 pi-web 管，不归通道。
 
 模型可调用的工具：`feishu_send`（markdown）、`feishu_send_file`（图片/文件）。
 

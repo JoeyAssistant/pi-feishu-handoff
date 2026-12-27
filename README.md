@@ -4,7 +4,9 @@
 
 **Feishu (飞书) / Lark as the mobile face of your [pi](https://pi.dev) coding agent.** One brain, two faces: your terminal session and your phone are the same conversation.
 
-> Streamed replies with a live status strip (phase · model · elapsed · tokens), terminal↔phone handoff, 24/7 daemon, images and files in both directions, run-scoped routing that never cross-delivers.
+> Streamed replies with a live status strip (phase · model · elapsed · tokens) and control buttons (stop / model / compact / queue), terminal↔phone handoff, images and files in both directions, run-scoped routing that never cross-delivers.
+>
+> **Scope: the channel only.** The extension connects a pi session to Feishu when that session starts (if the project says so) and disconnects when it ends. It does not install daemons or keep processes alive — whatever hosts the session (your terminal, pi-web, a `pi --mode rpc` under launchd) owns its lifecycle.
 
 ```
 ┌──────────────────────────────── Pi · 回复中 ────────────────────────────────┐
@@ -35,10 +37,10 @@ I used the existing Feishu bridges for pi and hit the same wall every time: repl
 | Streaming | CardKit element stream → static card → text, auto-degrade | card patch, no throttle | CardKit | card patch | card patch |
 | Status strip | phase · model · elapsed · tokens · turns · tools | — | timeline + footer | progress card | hidden |
 | Terminal ↔ phone | mirror terminal runs to the bound chat | — | — | takeover + mirror | — |
-| Always-on | launchd/systemd daemon, gateway lock handoff | — | — | launchd/systemd | daemon |
+| Lifecycle | **host-owned**: connects at session start when configured, never installs daemons; gateway lock hand-off between two pi processes | — | — | launchd/systemd | daemon |
 | Inbound images | base64 to the model + file on disk | path text only | ✓ | — | ✓ |
 | Auth | owner auto-bind or 6-digit code, allowlist | none | allowlist | binding code | first caller |
-| Tests | 42 (routing, streaming, lock, errors) | 0 | ✓ | 159 | 252 |
+| Tests | 69 (routing, streaming, lock, errors, card controls, persistence) | 0 | ✓ | 159 | 252 |
 
 ## Install
 
@@ -57,7 +59,9 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 Or `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`, or env `FEISHU_APP_ID` / `FEISHU_APP_SECRET`.
 
-In any pi session: `/feishu start`. Message the bot once from Feishu; that person becomes the Owner. Done.
+In any pi session: **`/feishu`**. It connects, and writes `feishuHandoff.autoStart: true` into this project's `.pi/settings.json`, so every pi you start in this directory connects by itself from now on. Message the bot once from Feishu; that person becomes the Owner. Done.
+
+Want it off for this project: **`/feishu off`** (disconnects now and turns auto-connect off). Keeping the session alive after you close the terminal is not this extension's job — leave it to pi-web or to whatever launched `pi --mode rpc`.
 
 ### Feishu app setup
 
@@ -83,21 +87,22 @@ In the terminal:
 
 | Command | What |
 |---|---|
-| `/feishu start` | Connect. Steals the lock from the daemon if needed. Shows a binding code if no Owner yet. |
+| `/feishu` | Connect (takes the lock from another pi serving this bot if needed; shows a binding code if no Owner yet) and make auto-connect the default for this project. Already connected: shows the status. |
+| `/feishu off` | Disconnect now and turn auto-connect off for this project. |
 | `/feishu status` | Connection, lock holder, owner, model, run, queue |
 | `/feishu send [oc_xxx] <markdown>` | Push something to the bound chat |
-| `/feishu install` / `uninstall` | launchd (macOS) / systemd user unit (Linux) daemon: `pi --mode rpc --continue -e <ext>` |
-| `/feishu stop` / `reset` | Disconnect / clear Owner |
+| `/feishu reset` | Clear the Owner binding |
 
-From Feishu:
+On every reply card — the phone's controls, nothing to remember:
 
-| Command | What |
+| Button | What |
 |---|---|
-| `/help` `/ping` `/status` `/where` | info |
-| `/stop` `/queue` `/clear` | control the run and the queue |
-| `/new` `/resume [n\|name]` `/name <n>` | sessions |
-| `/model [provider/model]` | model |
-| `/reload` | reload extensions, skills and config (keeps the current session) |
+| ⏹ 停止 | Abort the running turn (only while running) |
+| 🧠 模型 | The available models as buttons; tap one to switch |
+| 🧹 压缩 | Compact the context now; reports tokens before → after |
+| 📋 队列 | Queued prompts, with a 清空 button |
+
+From Feishu, the keyboard form of the same controls: `/stop` `/model [provider/model]` `/compact` `/queue` `/clear`, plus `/help` `/ping` `/status` `/bind <code>`. Session lifecycle (`/new`, `/resume`, `/reload`) is the desk's job — the terminal or pi-web — not the channel's.
 
 Tools the model can call: `feishu_send` (markdown), `feishu_send_file` (image/file).
 
@@ -117,7 +122,7 @@ Feishu ◀──CardKit / patch / text── stream.ts ◀───────�
 - **Settle semantics.** The queue drains on `agent_settled`, never on `agent_end`, so retries and compaction-retries don't wedge it.
 - **Queue cards.** A message that arrives while pi is busy immediately gets a `⏳ 排队中 · 前面还有 N 条` card; the same card becomes the reply.
 - **Streaming with a floor.** CardKit element streaming (typewriter) → static card patch (≤5 QPS) → plain text. Every path is exercised in tests.
-- **Gateway lock.** One WebSocket per appId. A JSON lock file with a 5 s heartbeat; a dead or silent holder loses it; the TUI steals it from the daemon and the daemon takes it back when the TUI exits.
+- **Gateway lock.** One WebSocket per appId. A JSON lock file with a 5 s heartbeat; a dead or silent holder loses it. When two pi processes serve the same bot (a terminal and a headless `pi --mode rpc`), the interactive one takes the lock and the other reconnects once it is released.
 - **No unhandled rejections.** Feishu errors are classified (`rate_limited`, `target_revoked`, `schema`, …) and retried only when it helps.
 
 ## Development

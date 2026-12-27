@@ -144,7 +144,7 @@ const fakeTransport = {
     return "m_m";
   },
   async sendCard(chatId: string, card: any, replyTo?: string) {
-    recorded.push({ op: "staticSend", args: [chatId, replyTo] });
+    recorded.push({ op: "staticSend", args: [chatId, card, replyTo] });
     return "m_static";
   },
   async patchCard(messageId: string, card: any) {
@@ -210,6 +210,7 @@ async function boot(creds: { owner?: string | null; allowlist?: string[]; cardki
   vi.resetModules();
   const mod = await import(`../src/index.ts`);
   const pi = makePi();
+  pi.ctx.cwd = join(dir, "project"); // /feishu writes <cwd>/.pi/settings.json: keep that inside the temp dir
   mod.default(pi.api);
   await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
   if (opts.connect !== false) await pi.commands.get("feishu")!.handler("start", pi.ctx);
@@ -467,54 +468,6 @@ describe("integration (real index.ts, fake transport)", () => {
     }
 }, 20_000);
 
-  it("/reload rebuilds extensions when idle, refuses while busy, and is owner-only", async () => {
-    const { pi, dir } = await boot({ owner: "ou_me" });
-    try {
-      pi.setIdle(false);
-      await inboundHandler!(msg({ text: "/reload" }));
-      await new Promise((r) => setTimeout(r, 10));
-      expect(pi.reloaded).toBe(0);
-      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("请先 /stop");
-      pi.setIdle(true);
-      await inboundHandler!(msg({ text: "/reload", senderId: "ou_stranger" }));
-      await new Promise((r) => setTimeout(r, 10));
-      expect(pi.reloaded).toBe(0);
-      expect(recorded.some((r) => r.op === "text" && r.args[1].includes("Owner"))).toBe(true);
-      await inboundHandler!(msg({ text: "/reload" }));
-      await new Promise((r) => setTimeout(r, 10));
-      expect(pi.reloaded).toBe(1);
-      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("重新加载");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("/reload in headless mode (no reload() on ctx) acks and restarts via SIGTERM; busy refuses", async () => {
-    const { pi, dir } = await boot({ owner: "ou_me" });
-    const kills: [number, string][] = [];
-    const realKill = process.kill;
-    (process as unknown as { kill: (p: number, s: string) => boolean }).kill = (p, s) => { kills.push([p, s]); return true; };
-    try {
-      const ctx = pi.ctx as Record<string, unknown>;
-      const hadReload = "reload" in ctx;
-      delete ctx.reload;
-      pi.setIdle(false);
-      await inboundHandler!(msg({ text: "/reload" }));
-      await new Promise((r) => setTimeout(r, 10));
-      expect(kills).toHaveLength(0);
-      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("请先 /stop");
-      pi.setIdle(true);
-      await inboundHandler!(msg({ text: "/reload" }));
-      await new Promise((r) => setTimeout(r, 1100));
-      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("daemon 正在重启");
-      expect(kills).toEqual([[process.pid, "SIGTERM"]]);
-      if (hadReload) (ctx as { reload?: unknown }).reload = async () => { /* restore */ };
-    } finally {
-      (process as unknown as { kill: typeof realKill }).kill = realKill;
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("/model lists the catalog and switches by provider/id or bare id", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
     try {
@@ -534,14 +487,9 @@ describe("integration (real index.ts, fake transport)", () => {
     }
   });
 
-  it("/ctx shows usage and /compact reports before → after", async () => {
+  it("/compact reports before → after", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
     try {
-      await inboundHandler!(msg({ text: "/ctx" }));
-      await new Promise((r) => setTimeout(r, 10));
-      const ctxMsg = recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n");
-      expect(ctxMsg).toContain("45.0%");
-      expect(ctxMsg).toContain("90k / 200k tok");
       await inboundHandler!(msg({ text: "/compact 重点保留路由相关决策" }));
       await new Promise((r) => setTimeout(r, 30));
       expect(pi.compactCalls[0].customInstructions).toBe("重点保留路由相关决策");
@@ -581,6 +529,122 @@ describe("stale lock recovery (2026-12-25 regression)", () => {
       const r = acquireLock(appId, { role: "rpc", cwd: dir, steal: false, sessionFile: "/tmp/y.jsonl" });
       expect(r.status).toBe("acquired");
       expect(readLock(appId)?.pid).toBe(process.pid);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+});
+
+describe("channel-only handoff: card controls and /feishu persistence", () => {
+  it("reply cards carry the control buttons; ⏹ only while running, controls stay after settle", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await inboundHandler!(msg({ text: "hello" }));
+      await new Promise((r) => setTimeout(r, 30));
+      const created = recorded.filter((r) => r.op === "create").map((r) => JSON.stringify(r.args[0]));
+      expect(created.join("\n")).toContain('"action":"stop"');
+      expect(created.join("\n")).toContain('"action":"model"');
+      expect(created.join("\n")).toContain('"action":"compact"');
+      expect(created.join("\n")).toContain('"action":"queue"');
+      pi.setIdle(true);
+      await pi.api.emit("agent_settled", { messages: [] }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 30));
+      const finalCard = recorded.filter((r) => r.op === "update").pop()!.args[1] as any;
+      const actions = [...new Set(JSON.stringify(finalCard).match(/"action":"[a-z_]+"/g) ?? [])].sort();
+      expect(actions).toEqual(['"action":"compact"', '"action":"model"', '"action":"queue"']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("card buttons: 🧠 lists models, tapping one switches; 🧹 compacts; 📋 shows the queue with a clear button", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_me", value: { action: "model" } });
+      const picker = recorded.filter((r) => r.op === "staticSend").pop()!.args[1] as any;
+      expect(JSON.stringify(picker)).toContain('"action":"pick_model"');
+      expect(JSON.stringify(picker)).toContain("✅ zai-coding-cn/glm-5.3");
+      expect(JSON.stringify(picker)).toContain("anthropic/claude-sonnet-4-5");
+
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_me", value: { action: "pick_model", model: "anthropic/claude-sonnet-4-5" } });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(pi.setModelCalls[0]).toMatchObject({ provider: "anthropic", id: "claude-sonnet-4-5" });
+      expect(recorded.filter((r) => r.op === "markdown").pop()!.args[1]).toContain("模型已切换为 `anthropic/claude-sonnet-4-5`");
+
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_me", value: { action: "compact" } });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(pi.compactCalls).toHaveLength(1);
+      expect(recorded.filter((r) => r.op === "markdown").map((r) => r.args[1]).join("\n")).toContain("压缩完成");
+
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_me", value: { action: "queue" } });
+      const queueCard = recorded.filter((r) => r.op === "staticSend").pop()!.args[1] as any;
+      expect(JSON.stringify(queueCard)).toContain("队列为空");
+      expect(JSON.stringify(queueCard)).not.toContain("clear_queue");
+
+      // A second prompt while busy queues; then 📋 offers 清空 and it clears.
+      recorded.length = 0;
+      await inboundHandler!(msg({ text: "one" }));
+      await new Promise((r) => setTimeout(r, 10));
+      await inboundHandler!(msg({ text: "two" }));
+      await new Promise((r) => setTimeout(r, 10));
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_me", value: { action: "queue" } });
+      const queued = recorded.filter((r) => r.op === "staticSend").pop()!.args[1] as any;
+      expect(JSON.stringify(queued)).toContain("排队中：1 条");
+      expect(JSON.stringify(queued)).toContain('"action":"clear_queue"');
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_me", value: { action: "clear_queue" } });
+      expect(recorded.filter((r) => r.op === "text").pop()!.args[1]).toContain("已清空 1 条");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("card buttons are ignored for anyone but the owner (or allowlist)", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      recorded.length = 0;
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_stranger", value: { action: "model" } });
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_stranger", value: { action: "compact" } });
+      await cardActionHandler!({ chatId: "oc_HOME", messageId: "om_btn", operatorOpenId: "ou_stranger", value: { action: "stop" } });
+      expect(recorded).toHaveLength(0);
+      expect(pi.compactCalls).toHaveLength(0);
+      expect(pi.aborted).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("/feishu connects and makes autoStart the project default; /feishu off disconnects and turns it off", async () => {
+    const fs = await import("node:fs");
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      const settings = join(dir, "project", ".pi", "settings.json");
+      expect(fs.existsSync(settings)).toBe(false);
+      await pi.commands.get("feishu")!.handler("", pi.ctx); // no argument = connect
+      expect(fakeTransport.state).toBe("connected");
+      expect(JSON.parse(fs.readFileSync(settings, "utf8"))).toEqual({ feishuHandoff: { autoStart: true } });
+      expect(pi.notes.pop()).toContain("自动连接");
+
+      // An existing settings file keeps its other keys.
+      fs.writeFileSync(settings, JSON.stringify({ packages: ["npm:x"], feishuHandoff: { mirrorTerminal: false } }));
+      await pi.commands.get("feishu")!.handler("off", pi.ctx);
+      expect(fakeTransport.state).toBe("disconnected");
+      expect(JSON.parse(fs.readFileSync(settings, "utf8"))).toEqual({ packages: ["npm:x"], feishuHandoff: { mirrorTerminal: false, autoStart: false } });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a fresh pi in a project with autoStart connects on its own — no command, no daemon env", async () => {
+    const fs = await import("node:fs");
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      const settings = join(dir, "project", ".pi", "settings.json");
+      fs.mkdirSync(join(dir, "project", ".pi"), { recursive: true });
+      fs.writeFileSync(settings, JSON.stringify({ feishuHandoff: { autoStart: true } }));
+      await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(fakeTransport.state).toBe("connected");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

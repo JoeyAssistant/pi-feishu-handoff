@@ -16,17 +16,18 @@
  */
 import { classifyError, isRetriable } from "./errors.js";
 import {
+  type CardButton,
   ELEMENT,
+  type FooterData,
+  type RunPhase,
+  type StatusStrip,
+  type ToolEntry,
   buildCard,
   buildFinalCard,
   downgradeHeadings,
   renderStatusText,
   splitMarkdown,
   toolsPanelElement,
-  type FooterData,
-  type RunPhase,
-  type StatusStrip,
-  type ToolEntry,
 } from "./render.js";
 import type { LarkTransport } from "./transport.js";
 
@@ -37,7 +38,8 @@ export interface StreamSessionOptions {
   flushIntervalMs: number;
   maxElementChars: number;
   showThinking: boolean;
-  stopButton?: { value: Record<string, unknown> };
+  /** Buttons for the card, given whether the run is still going (⏹ only while running). */
+  buttons?: (running: boolean) => CardButton[];
   onDegraded?: (reason: string) => void;
   onMessageId?: (messageId: string) => void;
 }
@@ -116,7 +118,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
   // ── derived render state ─────────────────────────────────────────────────
   const statusFor = (): StatusStrip => ({ phase, elapsedMs: Date.now() - startedAt, ...strip, queuePosition: phase === "queued" ? queuePosition : undefined });
   const running = (): boolean => !["done", "error", "aborted", "handoff"].includes(phase);
-  const buttons = () => (options.stopButton && running() ? [{ text: "⏹ 停止", type: "danger" as const, value: options.stopButton }] : []);
+  const buttons = (): CardButton[] => (options.buttons ? options.buttons(running()) : []);
   const visibleAnswer = (): string => {
     if (!options.showThinking || !thinking) return answer;
     const block = `<details><summary>思考过程</summary>\n\n${thinking.trim()}\n\n</details>`;
@@ -325,7 +327,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
           }
           const last = full.slice(cur.start) || "_（无文本输出）_";
           await transport.cardKit.updateElement(cur.cardId, ELEMENT.answer, last, ++cur.sequence).catch(() => {});
-          const finalCard = buildFinalCard({ phase, strip: stripFinal, answer: last, tools, footer: options.footer });
+          const finalCard = buildFinalCard({ phase, strip: stripFinal, answer: last, tools, footer: options.footer, buttons: buttons() });
           await transport.cardKit.updateCard(cur.cardId, finalCard, ++cur.sequence).catch(async (error: unknown) => {
             const e = classifyError(error);
             if (e.kind === "streaming_closed" || e.kind === "schema") {
@@ -338,7 +340,7 @@ export function createStreamSession(transport: LarkTransport, options: StreamSes
         }
         // static
         const cur = current()!;
-        await transport.patchCard(cur.messageId, buildFinalCard({ phase, strip: stripFinal, answer: visibleAnswer(), tools, footer: options.footer }));
+        await transport.patchCard(cur.messageId, buildFinalCard({ phase, strip: stripFinal, answer: visibleAnswer(), tools, footer: options.footer, buttons: buttons() }));
       });
     } catch (error) {
       const e = classifyError(error);

@@ -40,21 +40,20 @@ export interface InboundDeps {
 
 const STALE_MS = 30 * 60 * 1000;
 
+/**
+ * Text commands kept on the phone side. Session lifecycle (/new, /resume, /reload) belongs to the
+ * desk — the terminal or pi-web — not to the channel; the everyday controls (stop, model, compact,
+ * queue) are buttons on every reply card, the commands below are their keyboard form.
+ */
 export const COMMANDS: Record<string, { usage: string; description: string; ownerOnly?: boolean }> = {
   help: { usage: "/help", description: "显示命令列表" },
   status: { usage: "/status", description: "当前连接、会话、模型、队列状态" },
-  new: { usage: "/new", description: "开启新会话（旧会话保留在 /resume 列表）", ownerOnly: true },
-  resume: { usage: "/resume [序号|名称]", description: "列出会话 / 切换到某个会话", ownerOnly: true },
-  name: { usage: "/name <名称>", description: "给当前会话命名", ownerOnly: true },
-  model: { usage: "/model [provider/model]", description: "查看或切换模型", ownerOnly: true },
-  reload: { usage: "/reload", description: "重新加载扩展、skills 与配置（保留当前会话）", ownerOnly: true },
   stop: { usage: "/stop", description: "中止当前运行", ownerOnly: true },
-  ctx: { usage: "/ctx", description: "查看上下文占用（token / 窗口 / 百分比）" },
+  model: { usage: "/model [provider/model]", description: "查看或切换模型", ownerOnly: true },
   compact: { usage: "/compact [重点保留什么]", description: "压缩上下文（可选：告诉模型重点保留什么）", ownerOnly: true },
   queue: { usage: "/queue", description: "查看排队中的消息" },
   clear: { usage: "/clear", description: "清空排队中的消息", ownerOnly: true },
-  bind: { usage: "/bind <6位码>", description: "绑定Owner（首次使用时终端会显示绑定码）", ownerOnly: false },
-  where: { usage: "/where", description: "显示当前工作目录与会话文件" },
+  bind: { usage: "/bind <6位码>", description: "绑定 Owner（首次使用时终端会显示绑定码）", ownerOnly: false },
   ping: { usage: "/ping", description: "测量往返延迟" },
 };
 
@@ -143,7 +142,7 @@ export function renderHelp(owner: boolean): string {
   const rows = Object.entries(COMMANDS)
     .filter(([, c]) => owner || !c.ownerOnly)
     .map(([, c]) => `- \`${c.usage}\` — ${c.description}`);
-  return ["**pi-feishu-handoff 命令**", ...rows, "", "直接发消息即可与当前 pi 会话对话；支持图片。"].join("\n");
+  return ["**pi-feishu-handoff 命令**", ...rows, "", "直接发消息即可与当前 pi 会话对话，支持图片；停止 / 模型 / 压缩 / 队列用回复卡片上的按钮。"].join("\n");
 }
 
 /** Persist a small JSON file atomically (used for owner + dedupe + binding codes). */

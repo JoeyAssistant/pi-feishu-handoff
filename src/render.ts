@@ -198,14 +198,21 @@ export function hintElement(text: string) {
   return { tag: "markdown", element_id: ELEMENT.hint, content: text, text_size: "notation" as const };
 }
 
+/** A card button: `value` comes back verbatim in the card action callback. */
+export interface CardButton {
+  text: string;
+  value: Record<string, unknown>;
+  type?: "default" | "primary" | "danger";
+}
+
 export interface BuildCardInput {
   phase: RunPhase;
   strip?: Omit<StatusStrip, "phase">;
   answer?: string;
   tools?: ToolEntry[];
   footer?: FooterData;
-  /** Buttons shown while running (e.g. stop). */
-  buttons?: Array<{ text: string; value: Record<string, unknown>; type?: "default" | "primary" | "danger" }>;
+  /** Buttons on the card: ⏹ while running, plus the control set (model / compact / queue) that stays after settle. */
+  buttons?: CardButton[];
   hint?: string;
 }
 
@@ -216,8 +223,7 @@ export function buildCard(input: BuildCardInput) {
   if (input.tools && input.tools.length > 0) elements.push(toolsPanelElement(input.tools));
   if (input.hint) elements.push(hintElement(input.hint));
   elements.push(footerElement(input.footer ?? { origin: "feishu" }));
-  const isTerminal = ["done", "error", "aborted", "handoff"].includes(input.phase);
-  if (input.buttons && input.buttons.length > 0 && !isTerminal) {
+  if (input.buttons && input.buttons.length > 0) {
     // In schema 2.0 an `action` element holds buttons directly (no `elements` wrapper).
     // Schema 2.0: buttons live directly in body.elements (no `action` wrapper).
     elements.push(...input.buttons.map((b) => ({
@@ -265,9 +271,9 @@ export function summaryFor(phase: RunPhase): string {
   return STATUS_LABEL[phase];
 }
 
-/** Final card without streaming config and without buttons (used for the static fallback path). */
+/** Final card: streaming closed, a summary for the chat list; the buttons the caller passes stay. */
 export function buildFinalCard(input: BuildCardInput) {
-  const card = buildCard({ ...input, buttons: [] });
+  const card = buildCard(input);
   const config = card.config as Record<string, unknown>;
   delete config.streaming_mode;
   delete config.streaming_config;

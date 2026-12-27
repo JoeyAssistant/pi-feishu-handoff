@@ -16,6 +16,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FooterData, RunPhase, ToolEntry } from "./render.js";
 import { createStreamSession, type StreamSessionOptions, type StreamSession } from "./stream.js";
 import type { LarkTransport } from "./transport.js";
+import type { CardButton } from "./render.js";
 
 export type Origin = "feishu" | "terminal";
 
@@ -84,7 +85,15 @@ export class RunRouter {
   parked: Array<Omit<QueueEntry, "run" | "enqueuedAt">> = [];
   /** Chat that receives mirrored terminal runs. */
   boundChatId = "";
-  private stopButtonValue: Record<string, unknown> = { action: "stop" };
+  /** Card buttons: ⏹ only while running; the control set stays after the run settles. */
+  private static controlButtons(running: boolean): CardButton[] {
+    const controls: CardButton[] = [
+      { text: "🧠 模型", value: { action: "model" } },
+      { text: "🧹 压缩", value: { action: "compact" } },
+      { text: "📋 队列", value: { action: "queue" } },
+    ];
+    return running ? [{ text: "⏹ 停止", type: "danger", value: { action: "stop" } }, ...controls] : controls;
+  }
   constructor(private deps: RouterDeps, private hooks: RouterHooks = {}) {}
 
   get activeRun(): Run | null {
@@ -119,7 +128,7 @@ export class RunRouter {
         chatId,
         replyToMessageId: replyTo,
         footer,
-        stopButton: { value: this.stopButtonValue },
+        buttons: RunRouter.controlButtons,
       });
       run.stream.setPhase(phase, phase === "queued" ? {} : undefined);
     }

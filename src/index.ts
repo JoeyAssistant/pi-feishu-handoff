@@ -5,19 +5,22 @@
  * session with `pi.sendUserMessage()`, so the terminal shows them and the model
  * keeps full context. Terminal-originated turns are mirrored to the bound chat
  * (read-only, "💻 来自终端") so you can leave the desk mid-task and keep the
- * answer on your phone. The bot can be owned by a TUI or by a headless daemon
- * (`pi --mode rpc --continue`); a gateway lock hands the WebSocket over.
+ * answer on your phone.
+ *
+ * Scope: the channel only. The extension connects when the session starts (if configured),
+ * disconnects when the session ends, and never manages the pi process's lifecycle — keeping a
+ * session alive is the host's job (a terminal, pi-web, or whatever launched `pi --mode rpc`).
+ * A gateway lock hands the WebSocket between two pi processes serving the same bot.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, assertConfigured, loadConfig, maskSecret, STATE_DIR } from "./config.js";
 import { classifyError, FeishuError, sleep } from "./errors.js";
 import { acquireLock, describeHolder, formatDuration, readLock, type GatewayLock } from "./gateway.js";
 import { COMMANDS, SeenMessages, decide, renderHelp, writeJsonAtomic, STATE_FILE, type AuthState } from "./inbound.js";
-import { type FooterData, type RunPhase, type ToolEntry } from "./render.js";
+import { type CardButton, type FooterData, type RunPhase, type ToolEntry } from "./render.js";
 import { RunRouter, type ImageAttachment, type Run } from "./runs.js";
 import type { CardAction, InboundMessage, LarkTransport } from "./transport.js";
 import { createTransport } from "./transport.js";
@@ -134,7 +137,8 @@ export default function (pi: ExtensionAPI) {
     return connecting;
   };
   const connectInner = async (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
-    const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string, appSecret: pi.getFlag("feishu-handoff-app-secret") as string, domain: pi.getFlag("feishu-handoff-domain") as string } });
+    // Project settings are read from the session's cwd, not the process cwd (pi-web's cwd is its own dir).
+    const cfg = loadConfig({ cwd: ctx?.cwd ?? process.cwd(), flags: { appId: pi.getFlag("feishu-handoff-app-id") as string, appSecret: pi.getFlag("feishu-handoff-app-secret") as string, domain: pi.getFlag("feishu-handoff-domain") as string } });
     assertConfigured(cfg);
     if (rt?.transport?.state === "connected") return "already";
 
@@ -271,7 +275,7 @@ export default function (pi: ExtensionAPI) {
         reclaimTimer.unref?.();
         return;
       }
-      const cfg = rt?.cfg ?? loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
+      const cfg = rt?.cfg ?? loadConfig({ cwd: ctx.cwd, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
       const holder = readLock(cfg.appId);
       if (holder && holder.pid !== process.pid) {
         reclaimTimer = setTimeout(tick, 5_000);
@@ -416,20 +420,111 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
+  /** Owner (or allowlist member) may drive this pi from the phone; nobody else. */
+  const operatorAllowed = (openId: string): boolean => {
+    if (!rt) return false;
+    if (rt.cfg.allowlist.length > 0) return rt.cfg.allowlist.includes(openId);
+    return rt.state.owner !== null && rt.state.owner === openId;
+  };
+
+  // ── card buttons (stop / model / compact / queue) ────────────────────────
   const onCardAction = async (action: CardAction) => {
     dbg(`cardAction value=${JSON.stringify(action.value)} op=${action.operatorOpenId.slice(0, 8)} owner=${rt?.state.owner?.slice(0, 8)} transport=${!!rt?.transport}`);
     if (!rt?.transport) return;
-    if (action.value.action === "stop") {
-      const denied = !!rt.state.owner && action.operatorOpenId !== rt.state.owner && !rt.cfg.allowlist.includes(action.operatorOpenId);
-      dbg(`stop: denied=${denied} ctx=${!!rt.pendingCommandCtx} idle=${rt.pendingCommandCtx?.isIdle()}`);
-      if (denied) return;
-      const ctx = rt.pendingCommandCtx;
-      if (ctx && !ctx.isIdle()) {
-        ctx.abort();
-        await rt.transport.sendText(action.chatId, "⏹ 已请求停止", action.messageId).catch(() => {});
+    const name = typeof action.value.action === "string" ? action.value.action : "";
+    if (!operatorAllowed(action.operatorOpenId)) {
+      dbg(`cardAction ${name}: denied`);
+      return;
+    }
+    const t = rt.transport;
+    const ctx = rt.pendingCommandCtx;
+    try {
+      switch (name) {
+        case "stop": {
+          if (ctx && !ctx.isIdle()) {
+            ctx.abort();
+            await t.sendText(action.chatId, "⏹ 已请求停止", action.messageId).catch(() => {});
+          }
+          return;
+        }
+        case "model":
+          return await t.sendCard(action.chatId, modelPickerCard(ctx), action.messageId).catch(() => {});
+        case "pick_model": {
+          const wanted = typeof action.value.model === "string" ? action.value.model : "";
+          const match = ctx ? resolveModel(ctx, wanted) : null;
+          if (!ctx || !match) return await t.sendText(action.chatId, `❌ 找不到模型 ${wanted || "?"}`, action.messageId).catch(() => {});
+          const ok = await pi.setModel(match as Parameters<typeof pi.setModel>[0]);
+          return await t.sendMarkdown(action.chatId, ok ? `🔁 模型已切换为 \`${match.provider}/${match.id}\`（本会话生效）` : `❌ \`${match.provider}/${match.id}\` 未配置凭证。`, action.messageId).catch(() => {});
+        }
+        case "compact": {
+          if (!ctx) return;
+          if (!ctx.isIdle()) return await t.sendText(action.chatId, "⏳ 当前有任务在运行，先停止再压缩。", action.messageId).catch(() => {});
+          const before = ctx.getContextUsage()?.tokens ?? null;
+          await t.sendText(action.chatId, `🧠 正在压缩上下文${before ? `（当前 ${fmtTokens(before)} tok）` : ""}…`, action.messageId).catch(() => {});
+          ctx.compact({
+            onComplete: (result) => {
+              const after = result.estimatedTokensAfter;
+              void t.sendMarkdown(action.chatId, `✅ **压缩完成** ${fmtTokens(result.tokensBefore)} → ${after != null ? fmtTokens(after) : "?"} tok${result.summary ? `\n\n摘要 ${result.summary.length} 字，已写入会话。` : ""}`, action.messageId).catch(() => {});
+            },
+            onError: (error) => {
+              void t.sendMarkdown(action.chatId, `⚠️ 压缩失败：${error.message}`, action.messageId).catch(() => {});
+            },
+          });
+          return;
+        }
+        case "queue": {
+          const n = rt.router.queuedCount(action.chatId);
+          return await t.sendCard(action.chatId, queueCard(n), action.messageId).catch(() => {});
+        }
+        case "clear_queue": {
+          const n = rt.router.clearQueue(action.chatId).length;
+          return await t.sendText(action.chatId, n ? `🗑 已清空 ${n} 条排队消息。` : "队列为空。", action.messageId).catch(() => {});
+        }
+        default:
+          dbg(`cardAction: unknown action ${name}`);
       }
+    } catch (error) {
+      const e = classifyError(error);
+      await t.sendText(action.chatId, `⚠️ 操作失败: ${e.message}`, action.messageId).catch(() => {});
     }
   };
+
+  /** A plain card whose body is one line of markdown and buttons. */
+  const buttonCard = (title: string, line: string, buttons: CardButton[]) => ({
+    schema: "2.0",
+    config: { update_multi: true },
+    header: { template: "grey", title: { tag: "plain_text", content: title } },
+    body: {
+      elements: [
+        { tag: "markdown", content: line, text_size: "normal_v2" },
+        ...buttons.map((b) => ({
+          tag: "button",
+          text: { tag: "plain_text", content: b.text },
+          type: b.type ?? "default",
+          value: b.value,
+          behaviors: [{ type: "callback", value: b.value }],
+        })),
+      ],
+      padding: "12px 16px 12px 16px",
+    },
+  });
+
+  /** Model list as buttons (current one marked); the text command /model still takes any id. */
+  const modelPickerCard = (ctx: ExtensionContext | null) => {
+    const current = ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+    const all = ctx ? availableModels(ctx) : [];
+    const shown = all.slice(0, 18);
+    const buttons: CardButton[] = shown.map((m) => ({
+      text: m === current ? `✅ ${m}` : m,
+      type: m === current ? "primary" : "default",
+      value: { action: "pick_model", model: m },
+    }));
+    const line = `当前 \`${current || "unknown"}\` · thinking ${pi.getThinkingLevel()}${all.length > shown.length ? `\n另有 ${all.length - shown.length} 个，用 /model <id> 切换` : ""}`;
+    return buttonCard("🧠 模型", line, buttons);
+  };
+
+  const queueCard = (n: number) =>
+    buttonCard("📋 队列", n ? `排队中：${n} 条` : "队列为空。", n ? [{ text: "🗑 清空", type: "danger", value: { action: "clear_queue" } }] : []);
 
   // ── commands from Feishu ─────────────────────────────────────────────────
   const handleCommand = async (name: string, args: string, message: InboundMessage, replyTo: string, ctx: ExtensionContext | null) => {
@@ -446,7 +541,7 @@ export default function (pi: ExtensionAPI) {
         case "bind": {
           const code = rt!.state.bindingCode;
           if (!code || args.trim() !== code || (rt!.state.bindingCodeExpiresAt ?? 0) < Date.now()) {
-            return await send("❌ 绑定码无效或已过期。请在终端运行 /feishu reset 再 /feishu start 获取新的绑定码。");
+            return await send("❌ 绑定码无效或已过期。请在终端运行 /feishu reset 再 /feishu 获取新的绑定码。");
           }
           rt!.state.owner = message.senderId;
           rt!.state.bindingCode = null;
@@ -457,37 +552,12 @@ export default function (pi: ExtensionAPI) {
         }
         case "status":
           return await send(renderStatus(ctx));
-        case "where":
-          return await send(`📁 cwd: \`${ctx?.cwd ?? rt!.cwd}\`\n🧵 会话: \`${ctx?.sessionManager.getSessionFile() ?? "ephemeral"}\``);
         case "stop": {
           if (ctx && !ctx.isIdle()) {
             ctx.abort();
             return await send("⏹ 正在停止当前运行…");
           }
           return await send("当前没有正在运行的任务。");
-        }
-        case "reload": {
-          if (!ctx) return await send("当前没有可用的会话上下文。");
-          if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop。");
-          if ("reload" in ctx) {
-            // TUI command context: rebuild extensions in place.
-            await send("🔁 正在重新加载扩展与配置（会话保留）…");
-            await (ctx as unknown as { reload: () => Promise<void> }).reload();
-            return;
-          }
-          // rpc/daemon mode: pi exposes reload()/newSession()/switchSession() only on *command* contexts,
-          // which never exist headless. A graceful self-SIGTERM makes rpc-mode dispose cleanly (exit 143),
-          // launchd restarts us with --continue: new code + settings, same session, Feishu auto-reconnects.
-          await send("🔁 daemon 正在重启以重新加载（会话保留，约 10 秒后飞书自动重连）…");
-          setTimeout(() => { try { process.kill(process.pid, "SIGTERM"); } catch { process.exit(143); } }, 800).unref?.();
-          return;
-        }
-        case "ctx": {
-          if (!ctx) return await send("当前模式不支持。");
-          const u = ctx.getContextUsage();
-          if (!u || u.tokens == null) return await send(`🧠 上下文：暂无估算（刚压缩过或还没发过消息）· 窗口 ${fmtTokens(u?.contextWindow ?? 0)} tok`);
-          const bar = progressBar(u.percent ?? 0);
-          return await send(`🧠 **上下文占用**\n${bar} ${u.percent?.toFixed(1) ?? "?"}% · ${fmtTokens(u.tokens)} / ${fmtTokens(u.contextWindow)} tok\n\n压缩：\`/compact [重点保留什么]\``);
         }
         case "compact": {
           if (!ctx) return await send("当前模式不支持。");
@@ -512,30 +582,6 @@ export default function (pi: ExtensionAPI) {
         }
         case "clear":
           return await send(`已清空 ${rt!.router.clearQueue(chatId).length} 条排队消息。`);
-        case "new": {
-          if (!ctx || !("newSession" in ctx)) return await send("当前模式不支持新建会话。");
-          if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop。");
-          // The session switch reloads extensions (new instance, new transport), so ack first.
-          await send("🆕 正在新建会话…");
-          await (ctx as unknown as { newSession: (o?: object) => Promise<{ cancelled: boolean }> }).newSession({});
-          return;
-        }
-        case "resume": {
-          const list = await listSessions(ctx?.cwd ?? rt!.cwd);
-          if (!args) return await send(renderSessionList(list, ctx?.sessionManager.getSessionFile()));
-          const target = pickSession(list, args);
-          if (!target) return await send("找不到该会话。");
-          if (!ctx || !("switchSession" in ctx)) return await send("当前模式不支持切换会话。");
-          if (!ctx.isIdle()) return await send("⏳ 当前有任务在运行，请先 /stop。");
-          await send(`↪️ 正在切换到「${target.name ?? target.id.slice(0, 8)}」…`);
-          await (ctx as unknown as { switchSession: (p: string) => Promise<{ cancelled: boolean }> }).switchSession(target.path);
-          return;
-        }
-        case "name": {
-          if (!args) return await send("用法: /name <名称>");
-          pi.setSessionName(args);
-          return await send(`🏷 会话已命名为「${args}」`);
-        }
         case "model": {
           if (!ctx) return await send("当前模式不支持。");
           const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown";
@@ -559,13 +605,13 @@ export default function (pi: ExtensionAPI) {
   };
 
   const renderStatus = (ctx: ExtensionContext | null) => {
-    if (!rt?.transport) return "📱 飞书未连接。请在终端执行 /feishu start。";
+    if (!rt?.transport) return "📱 飞书未连接。在终端执行 /feishu 接入。";
     const t = rt.transport;
     const run = rt.router.activeRun;
     const lines = [
       "**📱 pi-feishu-handoff 状态**",
       `- 连接: ${t.state} (${rt.cfg.domain})`,
-      `- 持有者: ${rt!.role === "tui" ? "终端 pi" : "后台 daemon"} · pid ${process.pid}`,
+      `- 持有者: ${rt!.role === "tui" ? "终端 pi" : "后台 pi"} · pid ${process.pid}`,
       `- 模型: \`${ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown"}\` · thinking ${pi.getThinkingLevel()}`,
       `- 运行: ${run ? `${run.origin === "feishu" ? "飞书发起" : "终端发起"} · 第 ${run.turns} 轮 · 已 ${formatDuration(Date.now() - run.startedAt)}` : ctx?.isIdle() === false ? "忙碌" : "空闲"}`,
       `- 队列: ${rt!.router.queuedCount()} 条`,
@@ -711,61 +757,90 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  /** Write `feishuHandoff.autoStart` into the project's .pi/settings.json so the next pi here connects by itself. */
+  const setProjectAutoStart = (cwd: string, enabled: boolean): string | null => {
+    const file = join(cwd, ".pi", "settings.json");
+    try {
+      let data: Record<string, unknown> = {};
+      if (existsSync(file)) {
+        const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+      }
+      const section = data.feishuHandoff && typeof data.feishuHandoff === "object" ? { ...(data.feishuHandoff as Record<string, unknown>) } : {};
+      section.autoStart = enabled;
+      data.feishuHandoff = section;
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o644 });
+      return file;
+    } catch (error) {
+      dbg("setProjectAutoStart failed:", (error as Error).message);
+      return null;
+    }
+  };
+
+  const connectFromTerminal = async (ctx: ExtensionContext): Promise<void> => {
+    if (rt?.transport?.state === "connected") {
+      ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
+      return;
+    }
+    ctx.ui.setStatus("feishu-handoff", "飞书连接中…");
+    // Phone → desk: if a daemon is serving another session, offer to continue it here.
+    const cfgNow = loadConfig({ cwd: ctx.cwd, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
+    const holder = readLock(cfgNow.appId);
+    const theirs = holder?.role === "rpc" ? holder.sessionFile ?? loadState().lastSessionFile : loadState().lastSessionFile;
+    const mine = ctx.sessionManager.getSessionFile();
+    if (theirs && theirs !== mine && existsSync(theirs) && ctx.mode === "tui") {
+      const label = sessionLabel(theirs);
+      const take = await ctx.ui.confirm("接续飞书会话", `后台 pi 正在服务会话 ${label}。\n切换到该会话并由终端接管飞书？\n(「否」= 用当前终端会话接管)`);
+      if (take) {
+        writeJsonAtomic(intentFile, { steal: true });
+        writeJsonAtomic(join(STATE_DIR, "handoff.json"), { wasConnected: false, parked: [], at: Date.now() });
+        await (ctx as unknown as { switchSession: (p: string) => Promise<unknown> }).switchSession(theirs);
+        return;
+      }
+    }
+    try {
+      const result = await connect(ctx, { steal: true });
+      if (result.startsWith("busy:")) {
+        ctx.ui.notify(`📱 飞书连接被占用：${result.slice(6)}。再执行一次 /feishu 可强制接管。`, "warning");
+        return;
+      }
+      setProjectAutoStart(ctx.cwd, true);
+      const owner = rt!.state.owner;
+      if (!owner && rt!.cfg.allowlist.length === 0) {
+        const code = Math.floor(100000 + Math.random() * 900000).toString();
+        rt!.state.bindingCode = code;
+        rt!.state.bindingCodeExpiresAt = Date.now() + 10 * 60 * 1000;
+        saveState();
+        ctx.ui.notify(`📱 飞书已连接；这个目录下的 pi 以后启动即自动连接。尚无 Owner：把机器人加为联系人后发一条消息即自动绑定；或发送 /bind ${code}（10 分钟内有效）。`, "info");
+      } else {
+        ctx.ui.notify(`📱 飞书已连接 (${rt!.role})；这个目录下的 pi 以后启动即自动连接。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
+      }
+    } catch (error) {
+      ctx.ui.setStatus("feishu-handoff", undefined);
+      ctx.ui.notify((error as Error).message, "error");
+    }
+  };
+
   pi.registerCommand("feishu", {
-    description: "飞书桥接：start / stop / status / send / install / uninstall / reset",
-    getArgumentCompletions: (prefix: string) => ["start", "stop", "status", "send", "install", "uninstall", "reset"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
+    description: "飞书：/feishu 接入（已连接则显示状态）· /feishu off 断开",
+    getArgumentCompletions: (prefix: string) => ["off", "status", "send", "reset"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
     handler: async (args, ctx) => {
-      const [sub, ...rest] = args.trim().split(/\s+/);
-      switch (sub ?? "status") {
-        case "start": {
-          if (rt?.transport?.state === "connected") {
-            ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
-            return;
-          }
-          ctx.ui.setStatus("feishu-handoff", "飞书连接中…");
-          // Phone → desk: if a daemon is serving another session, offer to continue it here.
-          const cfgNow = loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
-          const holder = readLock(cfgNow.appId);
-          const theirs = holder?.role === "rpc" ? holder.sessionFile ?? loadState().lastSessionFile : loadState().lastSessionFile;
-          const mine = ctx.sessionManager.getSessionFile();
-          if (theirs && theirs !== mine && existsSync(theirs) && ctx.mode === "tui") {
-            const label = sessionLabel(theirs);
-            const take = await ctx.ui.confirm("接续飞书会话", `daemon 正在服务会话 ${label}。\n切换到该会话并由终端接管飞书？\n(「否」= 用当前终端会话接管)`);
-            if (take) {
-              writeJsonAtomic(intentFile, { steal: true });
-              writeJsonAtomic(join(STATE_DIR, "handoff.json"), { wasConnected: false, parked: [], at: Date.now() });
-              await (ctx as unknown as { switchSession: (p: string) => Promise<unknown> }).switchSession(theirs);
-              return;
-            }
-          }
-          try {
-            const result = await connect(ctx, { steal: true });
-            if (result.startsWith("busy:")) {
-              ctx.ui.notify(`📱 飞书连接被占用：${result.slice(6)}。再执行一次 /feishu start 可强制接管。`, "warning");
-              return;
-            }
-            const owner = rt!.state.owner;
-            if (!owner && rt!.cfg.allowlist.length === 0) {
-              const code = Math.floor(100000 + Math.random() * 900000).toString();
-              rt!.state.bindingCode = code;
-              rt!.state.bindingCodeExpiresAt = Date.now() + 10 * 60 * 1000;
-              saveState();
-              ctx.ui.notify(`📱 飞书已连接。尚无 Owner：把机器人加为联系人后发一条消息即自动绑定；或发送 /bind ${code}（10 分钟内有效）。`, "info");
-            } else {
-              ctx.ui.notify(`📱 飞书已连接 (${rt!.role})。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
-            }
-          } catch (error) {
-            ctx.ui.setStatus("feishu-handoff", undefined);
-            ctx.ui.notify((error as Error).message, "error");
-          }
+      const [sub, ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
+      switch (sub) {
+        case undefined:
+        case "start":
+          return await connectFromTerminal(ctx);
+        case "off":
+        case "stop": {
+          await disconnect("手动断开");
+          const saved = setProjectAutoStart(ctx.cwd, false);
+          ctx.ui.notify(`📱 飞书已断开${saved ? "，这个目录下的 pi 不再自动连接" : ""}。`, "info");
           return;
         }
-        case "stop":
-          await disconnect("手动停止");
-          return;
         case "status": {
           if (!rt?.transport) {
-            ctx.ui.notify("📱 飞书未连接。用 /feishu start 连接。", "info");
+            ctx.ui.notify("📱 飞书未连接。用 /feishu 接入。", "info");
             return;
           }
           const holder = readLock(rt.cfg.appId);
@@ -802,14 +877,8 @@ export default function (pi: ExtensionAPI) {
           }
           ctx.ui.notify("📱 已清除 Owner 绑定。下一位发消息的人（或 /bind）将成为 Owner。", "info");
           return;
-        case "install":
-          await installDaemon(ctx);
-          return;
-        case "uninstall":
-          await uninstallDaemon(ctx);
-          return;
         default:
-          ctx.ui.notify("用法: /feishu start|stop|status|send [chat_id] <文本>|install|uninstall|reset", "info");
+          ctx.ui.notify("用法: /feishu（接入 / 状态）· /feishu off（断开）· /feishu status · /feishu send [chat_id] <文本> · /feishu reset", "info");
       }
     },
   });
@@ -847,91 +916,6 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  // ── daemon management (macOS launchd / Linux systemd) ─────────────────────
-  const daemonLabel = "com.joeyassistant.pi-feishu-handoff";
-  const entryPath = new URL(import.meta.url).pathname;
-
-  const installDaemon = async (ctx: ExtensionContext) => {
-    if (process.platform === "darwin") {
-      const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${daemonLabel}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/bash</string>
-    <string>-lc</string>
-    <string>tail -f /dev/null | exec "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue -e "${entryPath}"</string>
-  </array>
-  <key>WorkingDirectory</key><string>${ctx.cwd}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-    <key>${DAEMON_ENV}</key><string>1</string>
-    <key>PI_FEISHU_HANDOFF_DEBUG</key><string>1</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>StandardOutPath</key><string>${join(STATE_DIR, "daemon.log")}</string>
-  <key>StandardErrorPath</key><string>${join(STATE_DIR, "daemon.log")}</string>
-</dict>
-</plist>`;
-      const dir = join(homedir(), "Library", "LaunchAgents");
-      mkdirSync(dir, { recursive: true });
-      const plistPath = join(dir, `${daemonLabel}.plist`);
-      writeFileSync(plistPath, plist, { mode: 0o644 });
-      ctx.ui.notify("📱 launchd plist 已写入。正在加载…", "info");
-      await pi.exec("launchctl", ["unload", "-w", plistPath]).catch(() => {});
-      const r = await pi.exec("launchctl", ["load", "-w", plistPath]);
-      if (r.code !== 0) {
-        ctx.ui.notify(`📱 launchctl load 失败: ${r.stderr}`, "error");
-        return;
-      }
-      ctx.ui.notify(`📱 后台 daemon 已安装（${plistPath}）。关闭终端后飞书仍在线；在终端 /feishu start 会自动接管。日志: ${join(STATE_DIR, "daemon.log")}`, "info");
-      return;
-    }
-    if (process.platform === "linux") {
-      const unit = `[Unit]
-Description=pi-feishu-handoff daemon
-After=network-online.target
-
-[Service]
-WorkingDirectory=${ctx.cwd}
-Environment=${DAEMON_ENV}=1
-Environment=PI_FEISHU_HANDOFF_DEBUG=1
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/bin/bash -lc 'tail -f /dev/null | exec "${join(homedir(), ".pi", "agent", "bin", "pi")}" --mode rpc --continue -e "${entryPath}"'
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-`;
-      const dir = join(homedir(), ".config", "systemd", "user");
-      mkdirSync(dir, { recursive: true });
-      const unitPath = join(dir, `${daemonLabel}.service`);
-      writeFileSync(unitPath, unit, { mode: 0o644 });
-      await pi.exec("systemctl", ["daemon-reload"]).catch(() => {});
-      await pi.exec("systemctl", ["--user", "enable", "--now", `${daemonLabel}.service`]).catch(() => {});
-      ctx.ui.notify(`📱 systemd user unit 已安装: ${unitPath}`, "info");
-      return;
-    }
-    ctx.ui.notify("📱 当前平台不支持自动安装 daemon；可手动运行: pi --mode rpc --continue -e " + entryPath, "warning");
-  };
-
-  const uninstallDaemon = async (ctx: ExtensionContext) => {
-    if (process.platform === "darwin") {
-      const plistPath = join(homedir(), "Library", "LaunchAgents", `${daemonLabel}.plist`);
-      await pi.exec("launchctl", ["unload", "-w", plistPath]).catch(() => {});
-      if (existsSync(plistPath)) unlinkSync(plistPath);
-      ctx.ui.notify("📱 daemon 已卸载", "info");
-    } else if (process.platform === "linux") {
-      await pi.exec("systemctl", ["--user", "disable", "--now", `${daemonLabel}.service`]).catch(() => {});
-      ctx.ui.notify("📱 daemon 已卸载", "info");
-    }
-  };
-
   pi.on("session_shutdown", async (event, ctx) => {
     if (!rt) return;
     dbg(`session_shutdown reason=${event.reason}`);
@@ -960,7 +944,7 @@ WantedBy=default.target
       // Holding the lock while switching sessions (/resume, /new): the daemon must follow the new one.
       if (rt.transport) recordSession(ctx);
     }
-    const cfg = loadConfig({ flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
+    const cfg = loadConfig({ cwd: ctx.cwd, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
     const handoffFile = join(STATE_DIR, "handoff.json");
     let handoff: { parked?: unknown[]; wasConnected?: boolean; at?: number } = {};
     if (event.reason === "new" || event.reason === "resume") {
@@ -1122,28 +1106,6 @@ function cleanupMedia() {
   } catch {
     /* best effort */
   }
-}
-
-interface SessionRow {
-  path: string;
-  id: string;
-  name?: string;
-  modified: number;
-}
-async function listSessions(cwd: string): Promise<SessionRow[]> {
-  const { SessionManager } = await import("@earendil-works/pi-coding-agent");
-  const sessions = await (SessionManager as unknown as { list: (cwd: string) => Promise<Array<{ path: string; id: string; name?: string; modified: number }>> }).list(cwd);
-  return sessions.sort((a, b) => b.modified - a.modified).slice(0, 10);
-}
-function renderSessionList(list: SessionRow[], current?: string): string {
-  if (!list.length) return "没有可切换的会话。";
-  const rows = list.map((s, i) => `${i + 1}. ${s.name ?? s.id.slice(0, 8)}${s.path === current ? " *(当前)" : ""} · ${new Date(s.modified).toLocaleString("zh-CN")}`);
-  return ["**会话列表**", ...rows, "", "用 /resume <序号> 切换"].join("\n");
-}
-function pickSession(list: SessionRow[], args: string): SessionRow | null {
-  const n = Number(args);
-  if (Number.isInteger(n) && n >= 1 && n <= list.length) return list[n - 1];
-  return list.find((s) => s.name === args || s.id.startsWith(args)) ?? null;
 }
 
 // Re-export a few symbols so the module surface is stable for tests.
