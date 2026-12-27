@@ -27,6 +27,10 @@ import { createTransport } from "./transport.js";
 
 const MEDIA_DIR = join(STATE_DIR, "media");
 const DAEMON_ENV = "PI_FEISHU_HANDOFF_DAEMON";
+/** Status-bar key; hosts may key on it (pi-web does not — it uses the liveness registry). */
+const STATUS_KEY = "feishu-handoff";
+/** pi-web's session-liveness registry: `globalThis["@agegr/pi-web/session-liveness/v1"]`. */
+const LIVENESS_REGISTRY_KEY = "@agegr/pi-web/session-liveness/v1";
 const REACTION_TYPING = "Typing";
 
 interface PersistedState {
@@ -94,8 +98,34 @@ export default function (pi: ExtensionAPI) {
     if (ctx?.hasUI) ctx.ui.notify(`📱 ${message}`, level);
     else console.error(`[feishu-handoff] ${message}`);
   };
+  // Status text for whatever host has a status area (the TUI, pi-web's composer bar); a headless
+  // pi without a UI shows it in the log instead.
   const setStatus = (ctx: ExtensionContext | null, text: string | undefined) => {
-    if (ctx?.mode === "tui") ctx.ui.setStatus("feishu-handoff", text);
+    if (ctx?.ui?.setStatus) ctx.ui.setStatus(STATUS_KEY, text);
+    else if (text) dbg(`status: ${text}`);
+  };
+
+  // ── liveness (pi-web) ─────────────────────────────────────────────────────
+  // While connected, this session must outlive the host's idle shutdown: the phone may talk to it
+  // any time. Hosts that care expose a liveness registry on globalThis; a TUI or a plain rpc
+  // process has none and nothing happens here. The host still owns the lifecycle — we only say
+  // "I am active", we never keep a process alive ourselves.
+  let unregisterLiveness: (() => void) | null = null;
+  const registerLiveness = (ctx: ExtensionContext | null) => {
+    const registry = (globalThis as unknown as Record<string, { register?: (p: unknown) => () => void } | undefined>)[LIVENESS_REGISTRY_KEY];
+    if (!registry?.register || !ctx) return;
+    unregisterLiveness?.();
+    unregisterLiveness = registry.register({
+      name: "pi-feishu-handoff",
+      sessionId: ctx.sessionManager.getSessionId(),
+      sessionFile: ctx.sessionManager.getSessionFile() ?? undefined,
+      isActive: () => rt?.transport?.state === "connected",
+    });
+    dbg("liveness provider registered");
+  };
+  const dropLiveness = () => {
+    unregisterLiveness?.();
+    unregisterLiveness = null;
   };
 
   /** Remember which session this process is serving, both in state.json and in the lock record. */
@@ -216,6 +246,7 @@ export default function (pi: ExtensionAPI) {
       throw new ConfigError(`飞书连接失败: ${e.message}`);
     }
     rt.stopLock = acquired.lock.start({ onLost: (reason) => void onLockLost(reason).catch((e: Error) => dbg("onLockLost:", e.message)) });
+    registerLiveness(ctx);
     recordSession(ctx);
     saveState();
     cleanupMedia();
@@ -231,6 +262,7 @@ export default function (pi: ExtensionAPI) {
   const disconnect = async (reason: string) => {
     if (!rt) return;
     dbg("disconnect:", reason);
+    dropLiveness();
     rt.stopLock?.();
     rt.stopLock = null;
     // Close every visible card before the transport goes away, so nothing is left in "回复中".
@@ -842,6 +874,7 @@ export default function (pi: ExtensionAPI) {
     // Session replaced (/new, /resume, /reload): keep state, drop the connection;
     // the new session_start rebinds ctx and reconnects when configured.
     rt.pendingCommandCtx = null;
+    dropLiveness();
     rt.stopLock?.();
     rt.stopLock = null;
     rt.lock?.release();

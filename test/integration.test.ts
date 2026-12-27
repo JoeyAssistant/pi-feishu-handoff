@@ -631,6 +631,45 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
+  it("under a host with a liveness registry (pi-web): registers while connected, drops on disconnect; status text flows to any host with a status area", async () => {
+    const registered: Array<{ name: string; isActive(): boolean }> = [];
+    let dropped = 0;
+    const G = globalThis as unknown as Record<string, unknown>;
+    G["@agegr/pi-web/session-liveness/v1"] = {
+      version: 1,
+      register: (p: { name: string; isActive(): boolean }) => { registered.push(p); return () => { dropped++; }; },
+      hasActiveProvider: () => registered.length > 0,
+    };
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      pi.ctx.mode = "rpc"; // pi-web's runtime mode: the old code only set status in the TUI
+      const statuses: Array<[string, string | undefined]> = [];
+      pi.ctx.ui.setStatus = (key: string, text?: string) => statuses.push([key, text]);
+      await pi.commands.get("feishu")!.handler("", pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
+      expect(registered).toHaveLength(1);
+      expect(registered[0]).toMatchObject({ name: "pi-feishu-handoff", sessionId: "abcdef1234" });
+      expect(registered[0].isActive()).toBe(true);
+      expect(statuses.some(([k, text]) => k === "feishu-handoff" && text === "飞书已连接")).toBe(true);
+      await pi.commands.get("feishu")!.handler("off", pi.ctx);
+      expect(dropped).toBe(1);
+      expect(statuses.filter(([k]) => k === "feishu-handoff").pop()?.[1]).toBeUndefined();
+    } finally {
+      delete G["@agegr/pi-web/session-liveness/v1"];
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("under a host without a liveness registry (TUI, plain rpc): nothing is registered", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      await pi.commands.get("feishu")!.handler("", pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("/feishu <app> binds the project to a named Feishu app: settings get the name, the lock is that app's", async () => {
     const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
