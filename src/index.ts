@@ -130,7 +130,7 @@ export default function (pi: ExtensionAPI) {
   let degradeNotified = false;
   const connect = (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
     if (rt?.transport?.state === "connected") return Promise.resolve("already");
-    if (connecting) return connecting; // single-flight: a second /feishu start waits for the first
+    if (connecting) return connecting; // single-flight: a second /feishu waits for the first
     connecting = connectInner(ctx, opts).finally(() => {
       connecting = null;
     });
