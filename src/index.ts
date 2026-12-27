@@ -16,7 +16,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigError, assertConfigured, loadConfig, maskSecret, STATE_DIR } from "./config.js";
+import { ConfigError, APPS_DIR, assertConfigured, listApps, loadConfig, maskSecret, STATE_DIR } from "./config.js";
 import { classifyError, FeishuError, sleep } from "./errors.js";
 import { acquireLock, describeHolder, formatDuration, readLock, type GatewayLock } from "./gateway.js";
 import { COMMANDS, SeenMessages, decide, renderHelp, writeJsonAtomic, STATE_FILE, type AuthState } from "./inbound.js";
@@ -676,8 +676,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── terminal commands ────────────────────────────────────────────────────
-  /** Write `feishuHandoff.autoStart` into the project's .pi/settings.json so the next pi here connects by itself. */
-  const setProjectAutoStart = (cwd: string, enabled: boolean): string | null => {
+  /** Merge a few keys into `feishuHandoff` of the project's .pi/settings.json (other keys and files untouched). */
+  const setProjectFeishuSetting = (cwd: string, patch: Record<string, unknown>): string | null => {
     const file = join(cwd, ".pi", "settings.json");
     try {
       let data: Record<string, unknown> = {};
@@ -686,7 +686,7 @@ export default function (pi: ExtensionAPI) {
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
       }
       const section = data.feishuHandoff && typeof data.feishuHandoff === "object" ? { ...(data.feishuHandoff as Record<string, unknown>) } : {};
-      section.autoStart = enabled;
+      Object.assign(section, patch);
       data.feishuHandoff = section;
       mkdirSync(join(file, ".."), { recursive: true });
       writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o644 });
@@ -697,28 +697,36 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const connectFromTerminal = async (ctx: ExtensionContext): Promise<void> => {
-    if (rt?.transport?.state === "connected") {
+  const connectFromTerminal = async (ctx: ExtensionContext, appName?: string): Promise<void> => {
+    // `/feishu <app>`: bind this project to that named app first, so the connection (and every later pi here) uses it.
+    if (appName && !listApps().includes(appName)) {
+      const known = listApps();
+      ctx.ui.notify(`📱 没有名为「${appName}」的飞书应用。${known.length ? `已有的：${known.join(", ")}。` : ""}在 ${APPS_DIR}/<名字>.json 新建（{"appId":"cli_xxx","appSecret":"xxx"}，权限 0600）。`, "error");
+      return;
+    }
+    if (rt?.transport?.state === "connected" && !appName) {
       ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
       return;
     }
     ctx.ui.setStatus("feishu-handoff", "飞书连接中…");
     try {
+      if (appName) setProjectFeishuSetting(ctx.cwd, { app: appName });
       const result = await connect(ctx);
       if (result.startsWith("busy:")) {
         ctx.ui.notify(`📱 这个飞书机器人已被另一个 pi 使用：${result.slice(6)}。同一个机器人同一时刻只允许一个 pi 连接——关掉它，或等它退出后再 /feishu。`, "warning");
         return;
       }
-      setProjectAutoStart(ctx.cwd, true);
+      setProjectFeishuSetting(ctx.cwd, { autoStart: true });
+      const which = rt!.cfg.app ? `应用「${rt!.cfg.app}」` : "默认应用";
       const owner = rt!.state.owner;
       if (!owner && rt!.cfg.allowlist.length === 0) {
         const code = Math.floor(100000 + Math.random() * 900000).toString();
         rt!.state.bindingCode = code;
         rt!.state.bindingCodeExpiresAt = Date.now() + 10 * 60 * 1000;
         saveState();
-        ctx.ui.notify(`📱 飞书已连接；这个目录下的 pi 以后启动即自动连接。尚无 Owner：把机器人加为联系人后发一条消息即自动绑定；或发送 /bind ${code}（10 分钟内有效）。`, "info");
+        ctx.ui.notify(`📱 飞书已连接（${which}）；这个目录下的 pi 以后启动即自动连接。尚无 Owner：把机器人加为联系人后发一条消息即自动绑定；或发送 /bind ${code}（10 分钟内有效）。`, "info");
       } else {
-        ctx.ui.notify(`📱 飞书已连接 (${rt!.role})；这个目录下的 pi 以后启动即自动连接。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
+        ctx.ui.notify(`📱 飞书已连接（${which}，${rt!.role}）；这个目录下的 pi 以后启动即自动连接。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
       }
     } catch (error) {
       ctx.ui.setStatus("feishu-handoff", undefined);
@@ -727,8 +735,8 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.registerCommand("feishu", {
-    description: "飞书：/feishu 接入（已连接则显示状态）· /feishu off 断开",
-    getArgumentCompletions: (prefix: string) => ["off", "status", "send", "reset"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
+    description: "飞书：/feishu 接入 · /feishu <应用名> 绑定到某个飞书应用 · /feishu off 断开",
+    getArgumentCompletions: (prefix: string) => [...["off", "status", "send", "reset"], ...listApps()].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
     handler: async (args, ctx) => {
       const [sub, ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
       switch (sub) {
@@ -738,7 +746,7 @@ export default function (pi: ExtensionAPI) {
         case "off":
         case "stop": {
           await disconnect("手动断开");
-          const saved = setProjectAutoStart(ctx.cwd, false);
+          const saved = setProjectFeishuSetting(ctx.cwd, { autoStart: false });
           ctx.ui.notify(`📱 飞书已断开${saved ? "，这个目录下的 pi 不再自动连接" : ""}。`, "info");
           return;
         }
@@ -750,7 +758,7 @@ export default function (pi: ExtensionAPI) {
           const holder = readLock(rt.cfg.appId);
           ctx.ui.notify(
             [
-              `连接: ${rt.transport.state} (${rt.cfg.domain}) · appId ${maskSecret(rt.cfg.appId)}`,
+              `连接: ${rt.transport.state} (${rt.cfg.domain}) · ${rt.cfg.app ? `应用「${rt.cfg.app}」` : "默认应用"} · appId ${maskSecret(rt.cfg.appId)}`,
               `持有者: ${holder ? describeHolder(holder) : "无"}`,
               `Owner: ${rt.state.owner ?? "未绑定"} · 镜像聊天: ${rt.router.boundChatId || "未设置"}`,
               `模型: ${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown"} · 运行: ${rt.router.activeRun ? rt.router.activeRun.origin : "空闲"} · 队列: ${rt.router.queuedCount(rt.router.boundChatId)}`,
@@ -782,7 +790,9 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("📱 已清除 Owner 绑定。下一位发消息的人（或 /bind）将成为 Owner。", "info");
           return;
         default:
-          ctx.ui.notify("用法: /feishu（接入 / 状态）· /feishu off（断开）· /feishu status · /feishu send [chat_id] <文本> · /feishu reset", "info");
+          // Anything else is read as an app name: `/feishu alpha` binds this project to that bot.
+          // An unknown name gets the list of the ones that exist, from connectFromTerminal.
+          return await connectFromTerminal(ctx, sub);
       }
     },
   });

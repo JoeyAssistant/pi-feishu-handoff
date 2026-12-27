@@ -1,14 +1,16 @@
 /**
  * Configuration loading with a strict precedence and a secure default home.
  *
- *   CLI flag  >  env var  >  project .pi/settings.json  >  ~/.pi/agent/settings.json  >  credentials file
+ *   CLI flag  >  env var  >  project .pi/settings.json  >  ~/.pi/agent/settings.json  >  app file / credentials file
  *
- * The credentials file (`~/.pi/agent/feishu-handoff/credentials.json`, 0600) is the
- * recommended place for secrets: it keeps them out of any repository while
- * remaining the simplest thing that works. `${ENV_VAR}` interpolation is
- * supported in settings files so secrets can stay out of JSON entirely.
+ * Secrets live in the state directory, never in a repository: the default app in
+ * `~/.pi/agent/feishu-handoff/credentials.json` (0600), and any number of named apps in
+ * `~/.pi/agent/feishu-handoff/apps/<name>.json`. A project picks a bot by *name* —
+ * `"feishuHandoff": { "app": "alpha" }` in its `.pi/settings.json` — so the binding
+ * "this directory ↔ that Feishu app" is visible without exposing a secret.
+ * `${ENV_VAR}` interpolation is supported in settings files so secrets can stay out of JSON entirely.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +19,8 @@ export type FeishuDomain = "feishu" | "lark";
 export interface FeishuConfig {
   appId: string;
   appSecret: string;
+  /** Name of the app file this config came from; null = the default credentials file. */
+  app: string | null;
   domain: FeishuDomain;
   /** open_ids allowed to drive the bot. Empty = bind to the first person who messages (owner). */
   allowlist: string[];
@@ -64,6 +68,9 @@ function resolveStateDir(): string {
 }
 export const STATE_DIR = resolveStateDir();
 export const CREDENTIALS_FILE = join(STATE_DIR, "credentials.json");
+/** Named apps: one JSON file per Feishu app, `<STATE_DIR>/apps/<name>.json` = `{ appId, appSecret }`. */
+export const APPS_DIR = join(STATE_DIR, "apps");
+const APP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const APP_ID_RE = /^cli_[0-9a-fA-F]{16}$/;
 
 const GLOBAL_SETTINGS = process.env.PI_FEISHU_HANDOFF_HOME ? join(process.env.PI_FEISHU_HANDOFF_HOME, "settings.json") : join(homedir(), ".pi", "agent", "settings.json");
@@ -110,6 +117,40 @@ function interpolate(value: unknown, env: NodeJS.ProcessEnv): unknown {
   return value;
 }
 
+/** Names of the apps configured under `apps/` (file names without `.json`). */
+export function listApps(): string[] {
+  if (!existsSync(APPS_DIR)) return [];
+  try {
+    return readdirSync(APPS_DIR)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => f.slice(0, -5))
+      .filter((n) => APP_NAME_RE.test(n))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/** Read `apps/<name>.json`; a missing or malformed file is a ConfigError that names the fix. */
+export function readAppFile(name: string, dir = APPS_DIR): RawSettings {
+  if (!APP_NAME_RE.test(name)) {
+    throw new ConfigError(`飞书应用名「${name}」不合法：只能用小写字母、数字、连字符、下划线`);
+  }
+  const path = join(dir, `${name}.json`);
+  if (!existsSync(path)) {
+    const known = listApps();
+    throw new ConfigError(`没有名为「${name}」的飞书应用。${known.length ? `已有的：${known.join(", ")}。` : ""}在 ${dir}/ 下新建 ${name}.json：{"appId":"cli_xxx","appSecret":"xxx"}（权限 0600）`);
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    const out = typeof parsed === "object" && parsed !== null ? (parsed as RawSettings) : {};
+    if (!asString(out.appId) || !asString(out.appSecret)) throw new Error("missing appId/appSecret");
+    return out;
+  } catch (error) {
+    throw new ConfigError(`${path} 不是可用的应用文件（需要 appId 与 appSecret）：${(error as Error).message}`);
+  }
+}
+
 export function readCredentialsFile(path = CREDENTIALS_FILE): RawSettings {
   if (!existsSync(path)) return {};
   try {
@@ -153,11 +194,15 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
   const cwd = options.cwd ?? process.cwd();
   const key = env.FEISHU_HANDOFF_SETTINGS_KEY ?? "feishuHandoff";
 
-  const credentials = readCredentialsFile();
   const globalSettings = readSettingsSection(GLOBAL_SETTINGS, key);
   const projectSettings = readSettingsSection(join(cwd, ".pi", "settings.json"), key);
 
-  const merged: RawSettings = { ...credentials, ...globalSettings, ...projectSettings };
+  // Which app: a flag / env pins the id itself; otherwise a *name* (project, then global) selects
+  // `apps/<name>.json`; no name = the default credentials file. The app file is the lowest layer.
+  const appName = asString(projectSettings.app ?? globalSettings.app ?? projectSettings.app_name ?? globalSettings.app_name) || null;
+  const appFile = appName ? readAppFile(appName) : {};
+  const credentials = appName ? {} : readCredentialsFile();
+  const merged: RawSettings = { ...appFile, ...credentials, ...globalSettings, ...projectSettings };
   const pick = (...keys: string[]): string => {
     for (const k of keys) {
       const v = asString(merged[k]);
@@ -174,6 +219,7 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
   const cfg: FeishuConfig = {
     appId,
     appSecret,
+    app: appName,
     domain,
     allowlist: asStringArray(merged.allowlist ?? merged.allowedOpenIds ?? merged.allowed_open_ids),
     mirrorChatIds: asStringArray(merged.mirrorChatIds ?? merged.mirror_chat_ids),
@@ -196,7 +242,8 @@ export function assertConfigured(cfg: FeishuConfig): void {
   if (!cfg.appId || !cfg.appSecret) {
     throw new ConfigError(
       "缺少飞书凭证。任选一种方式配置：\n" +
-        `  1) 写入 ${CREDENTIALS_FILE}（推荐，权限 0600）：{"appId":"cli_xxx","appSecret":"xxx"}\n` +
+        `  1) 默认应用写入 ${CREDENTIALS_FILE}（推荐，权限 0600）：{"appId":"cli_xxx","appSecret":"xxx"}\n` +
+        `  1b) 多个应用：每个写到 ${APPS_DIR}/<名字>.json，项目 .pi/settings.json 里写 "feishuHandoff": {"app": "<名字>"}\n` +
         '  2) ~/.pi/agent/settings.json 增加 "feishuHandoff": {"appId":"cli_xxx","appSecret":"xxx"}（支持 ${ENV} 插值）\n' +
         "  3) 环境变量 FEISHU_APP_ID / FEISHU_APP_SECRET",
     );

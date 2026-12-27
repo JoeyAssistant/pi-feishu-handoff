@@ -631,6 +631,32 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
+  it("/feishu <app> binds the project to a named Feishu app: settings get the name, the lock is that app's", async () => {
+    const fs = await import("node:fs");
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      fs.mkdirSync(join(dir, "apps"), { recursive: true });
+      fs.writeFileSync(join(dir, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
+      await pi.commands.get("feishu")!.handler("alpha", pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
+      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8"))).toEqual({ feishuHandoff: { app: "alpha", autoStart: true } });
+      const { readLock } = await import("../src/gateway.js");
+      expect(readLock("cli_00000000000000f1")).not.toBeNull();
+      expect(readLock("cli_0123456789abcdef")).toBeNull();
+      expect(pi.notes.pop()).toContain("应用「alpha」");
+
+      // An unknown name is refused before anything is written.
+      await pi.commands.get("feishu")!.handler("nope", pi.ctx);
+      expect(pi.notes.pop()).toContain("没有名为「nope」");
+      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8")).feishuHandoff.app).toBe("alpha");
+      // Completions list the app names alongside the subcommands.
+      const completions = pi.commands.get("feishu")!.getArgumentCompletions("") as Array<{ value: string }>;
+      expect(completions.map((c) => c.value)).toEqual(["off", "status", "send", "reset", "alpha"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a fresh pi in a project with autoStart connects on its own — no command, no daemon env", async () => {
     const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });

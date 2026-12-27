@@ -59,6 +59,8 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 Or `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`, or env `FEISHU_APP_ID` / `FEISHU_APP_SECRET`.
 
+**Several bots (one per project).** Put each app in its own file under `~/.pi/agent/feishu-handoff/apps/<name>.json` (`{"appId":"cli_xxx","appSecret":"xxx"}`, 0600), then in the project's pi session run **`/feishu <name>`** once: it writes `"feishuHandoff": { "app": "<name>" }` into that directory's `.pi/settings.json` (the secret stays in your home), connects, and every later pi started there uses that bot. Precedence: flag > env > project settings > global settings > `apps/<name>.json` / `credentials.json`. One bot serves one pi at a time.
+
 In any pi session: **`/feishu`**. It connects, and writes `feishuHandoff.autoStart: true` into this project's `.pi/settings.json`, so every pi you start in this directory connects by itself from now on. Message the bot once from Feishu; that person becomes the Owner. Done.
 
 Want it off for this project: **`/feishu off`** (disconnects now and turns auto-connect off). Keeping the session alive after you close the terminal is not this extension's job — leave it to pi-web or to whatever launched `pi --mode rpc`.
@@ -87,7 +89,8 @@ In the terminal:
 
 | Command | What |
 |---|---|
-| `/feishu` | Connect (takes the lock from another pi serving this bot if needed; shows a binding code if no Owner yet) and make auto-connect the default for this project. Already connected: shows the status. |
+| `/feishu` | Connect with the project's configured bot (or the default app) and make auto-connect the default for this project. Shows a binding code if no Owner yet; already connected: shows the status. |
+| `/feishu <app>` | Bind this project to the named app in `~/.pi/agent/feishu-handoff/apps/` (writes `app` into `.pi/settings.json`) and connect. |
 | `/feishu off` | Disconnect now and turn auto-connect off for this project. |
 | `/feishu status` | Connection, lock holder, owner, model, run, queue |
 | `/feishu send [oc_xxx] <markdown>` | Push something to the bound chat |
