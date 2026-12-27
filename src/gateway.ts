@@ -29,6 +29,8 @@ export interface LockRecord {
   role: HolderRole;
   cwd: string;
   sessionFile: string | null;
+  /** What the holder's session is called, when the person gave it a name. */
+  sessionName: string | null;
   startedAt: string;
   heartbeatAt: string;
   connection: "starting" | "connected" | "reconnecting" | "disconnected";
@@ -106,6 +108,7 @@ export interface AcquireOptions {
   role: HolderRole;
   cwd: string;
   sessionFile?: string | null;
+  sessionName?: string | null;
 }
 
 /**
@@ -125,6 +128,7 @@ export function acquireLock(appId: string, options: AcquireOptions): AcquireResu
     role: options.role,
     cwd: options.cwd,
     sessionFile: options.sessionFile ?? null,
+    sessionName: options.sessionName?.trim() || null,
     startedAt: new Date().toISOString(),
     heartbeatAt: new Date().toISOString(),
     connection: "starting",
@@ -194,10 +198,12 @@ function randomToken(): string {
   return `${process.pid.toString(36)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** Who holds the bot, in the terms a person recognises: the session's name first, then its directory. */
 export function describeHolder(record: LockRecord): string {
-  const age = Math.max(0, Math.round((Date.now() - Date.parse(record.startedAt)) / 1000));
-  const role = record.role === "tui" ? "终端 pi" : record.role === "rpc" ? "后台 daemon" : `pi (${record.role})`;
-  return `${role} pid=${record.pid} cwd=${record.cwd} 已运行 ${formatDuration(age * 1000)}`;
+  const age = Math.max(0, Math.round((Date.parse(record.startedAt) - Date.now()) / -1000));
+  const role = record.role === "tui" ? "终端 pi" : record.role === "rpc" ? "后台 pi" : `pi (${record.role})`;
+  const who = record.sessionName ? `${role} 会话「${record.sessionName}」` : role;
+  return `${who} · ${record.cwd} · pid ${record.pid} · 已运行 ${formatDuration(age * 1000)}`;
 }
 
 export function formatDuration(ms: number): string {

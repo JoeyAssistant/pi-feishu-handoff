@@ -179,7 +179,12 @@ export default function (pi: ExtensionAPI) {
     const role = (ctx?.mode ?? (process.env[DAEMON_ENV] === "1" ? "rpc" : "unknown")) as Runtime["role"];
     const cwd = ctx?.cwd ?? process.cwd();
     // One bot, one pi: a live holder is never displaced. A dead or silent holder loses the lock on its own.
-    const acquired = acquireLock(cfg.appId, { role, cwd, sessionFile: ctx?.sessionManager.getSessionFile() ?? null });
+    const acquired = acquireLock(cfg.appId, {
+      role,
+      cwd,
+      sessionFile: ctx?.sessionManager.getSessionFile() ?? null,
+      sessionName: ctx?.sessionManager.getSessionName() ?? null,
+    });
     if (acquired.status === "busy") {
       return `busy: ${describeHolder(acquired.holder)}`;
     }

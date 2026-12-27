@@ -98,3 +98,29 @@ describe("gateway lock", () => {
     expect(isStale({ ...base, heartbeatAt: new Date(Date.now() - 60_000).toISOString() })).toBe(true);
   });
 });
+
+describe("describeHolder", () => {
+  const base = {
+    appId: "cli_0123456789abcdef",
+    pid: 4242,
+    token: "t",
+    role: "tui" as const,
+    cwd: "/private/tmp/pi-flash-test",
+    sessionFile: "/p/s.jsonl",
+    startedAt: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
+    heartbeatAt: new Date().toISOString(),
+    connection: "connected" as const,
+  };
+  it("names the holder's session first, then its directory; pid last", async () => {
+    const { describeHolder } = await import("../src/gateway.js");
+    const text = describeHolder({ ...base, sessionName: "Reply with exactly: OK" });
+    expect(text).toMatch(/^终端 pi 会话「Reply with exactly: OK」 · \/private\/tmp\/pi-flash-test · pid 4242 · 已运行 3m/);
+    expect(describeHolder({ ...base, sessionName: null })).toMatch(/^终端 pi · \/private\/tmp\/pi-flash-test · pid 4242 · 已运行 3m/);
+  });
+  it("a record written before session names existed (no field) still reads", async () => {
+    const { describeHolder } = await import("../src/gateway.js");
+    const legacy = { ...base } as Record<string, unknown>;
+    delete legacy.sessionName;
+    expect(describeHolder(legacy as never)).not.toContain("会话");
+  });
+});
