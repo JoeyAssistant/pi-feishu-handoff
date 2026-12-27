@@ -159,7 +159,10 @@ export default function (pi: ExtensionAPI) {
   let connecting: Promise<string> | null = null;
   let degradeNotified = false;
   const connect = (ctx: ExtensionContext | null): Promise<string> => {
-    if (rt?.transport?.state === "connected") return Promise.resolve("already");
+    if (rt?.transport?.state === "connected") {
+      setStatus(ctx, "📱 飞书已连接"); // a caller may have announced "连接中…" before asking
+      return Promise.resolve("already");
+    }
     if (connecting) return connecting; // single-flight: a second /feishu waits for the first
     connecting = connectInner(ctx).finally(() => {
       connecting = null;
@@ -739,6 +742,16 @@ export default function (pi: ExtensionAPI) {
     if (rt?.transport?.state === "connected" && !appName) {
       ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
       return;
+    }
+    // `/feishu <app>` while already connected: same app = nothing to do; another app = switch.
+    if (rt?.transport?.state === "connected" && appName) {
+      if (rt.cfg.app === appName) {
+        setStatus(ctx, "📱 飞书已连接");
+        setProjectFeishuSetting(ctx.cwd, { app: appName, autoStart: true });
+        ctx.ui.notify(`📱 飞书已经连接（应用「${appName}」）`, "info");
+        return;
+      }
+      await disconnect(`切换到应用「${appName}」`);
     }
     setStatus(ctx, "飞书连接中…");
     try {

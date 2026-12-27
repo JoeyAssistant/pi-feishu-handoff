@@ -676,6 +676,33 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
+  it("/feishu <app> while already connected: same app keeps the link and the status says 已连接; another app switches", async () => {
+    const fs = await import("node:fs");
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      fs.mkdirSync(join(dir, "apps"), { recursive: true });
+      fs.writeFileSync(join(dir, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
+      fs.writeFileSync(join(dir, "apps", "ops.json"), JSON.stringify({ appId: "cli_00000000000000a2", appSecret: "o" }));
+      await pi.commands.get("feishu")!.handler("alpha", pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
+      // Same app again: no reconnect, and the status bar is not left at "连接中…".
+      await pi.commands.get("feishu")!.handler("alpha", pi.ctx);
+      expect(lastStatus(pi)).toContain("已连接");
+      expect(pi.notes.pop()).toContain("已经连接");
+      const { readLock } = await import("../src/gateway.js");
+      expect(readLock("cli_00000000000000f1")).not.toBeNull();
+      expect(readLock("cli_00000000000000a2")).toBeNull();
+      // Another app: disconnect, then connect on that app's lock.
+      await pi.commands.get("feishu")!.handler("ops", pi.ctx);
+      expect(readLock("cli_00000000000000f1")).toBeNull();
+      expect(readLock("cli_00000000000000a2")).not.toBeNull();
+      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8")).feishuHandoff.app).toBe("ops");
+      expect(fakeTransport.state).toBe("connected");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("/feishu <app> binds the project to a named Feishu app: settings get the name, the lock is that app's", async () => {
     const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
