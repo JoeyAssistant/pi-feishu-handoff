@@ -176,7 +176,10 @@ export default function (pi: ExtensionAPI) {
     assertConfigured(cfg);
     if (rt?.transport?.state === "connected") return "already";
 
-    const role = (ctx?.mode ?? (process.env[DAEMON_ENV] === "1" ? "rpc" : "unknown")) as Runtime["role"];
+    // A pi-web session reports mode "tui" too; its liveness registry is what tells the two apart,
+    // and the holder description must not call a pi-web session "the terminal".
+    const inPiWeb = Boolean((globalThis as unknown as Record<string, { register?: unknown } | undefined>)[LIVENESS_REGISTRY_KEY]?.register);
+    const role = (inPiWeb ? "rpc" : ctx?.mode ?? (process.env[DAEMON_ENV] === "1" ? "rpc" : "unknown")) as Runtime["role"];
     const cwd = ctx?.cwd ?? process.cwd();
     // One bot, one pi: a live holder is never displaced. A dead or silent holder loses the lock on its own.
     const acquired = acquireLock(cfg.appId, {

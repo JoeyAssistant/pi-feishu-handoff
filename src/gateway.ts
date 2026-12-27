@@ -201,7 +201,7 @@ function randomToken(): string {
 /** Who holds the bot, in the terms a person recognises: the session's name first, then its directory. */
 export function describeHolder(record: LockRecord): string {
   const age = Math.max(0, Math.round((Date.parse(record.startedAt) - Date.now()) / -1000));
-  const role = record.role === "tui" ? "终端 pi" : record.role === "rpc" ? "后台 pi" : `pi (${record.role})`;
+  const role = record.role === "tui" ? "终端 pi" : record.role === "rpc" ? "pi-web / 后台 pi" : `pi (${record.role})`;
   const who = record.sessionName ? `${role} 会话「${record.sessionName}」` : role;
   return `${who} · ${record.cwd} · pid ${record.pid} · 已运行 ${formatDuration(age * 1000)}`;
 }

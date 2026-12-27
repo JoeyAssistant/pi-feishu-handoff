@@ -116,6 +116,7 @@ describe("describeHolder", () => {
     const text = describeHolder({ ...base, sessionName: "Reply with exactly: OK" });
     expect(text).toMatch(/^终端 pi 会话「Reply with exactly: OK」 · \/private\/tmp\/pi-flash-test · pid 4242 · 已运行 3m/);
     expect(describeHolder({ ...base, sessionName: null })).toMatch(/^终端 pi · \/private\/tmp\/pi-flash-test · pid 4242 · 已运行 3m/);
+    expect(describeHolder({ ...base, role: "rpc" })).toMatch(/^pi-web \/ 后台 pi · \/private\/tmp\/pi-flash-test/);
   });
   it("a record written before session names existed (no field) still reads", async () => {
     const { describeHolder } = await import("../src/gateway.js");
