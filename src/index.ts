@@ -739,9 +739,15 @@ export default function (pi: ExtensionAPI) {
 
   // ── terminal commands ────────────────────────────────────────────────────
   pi.registerCommand("feishu-follow", {
-    description: "内部：切换到飞书侧最后服务的会话（daemon 收回连接时使用）",
+    description: "内部命令：后台 pi 接回飞书时切到对方最后服务的会话；由扩展自己触发",
     handler: async (_args, ctx) => {
       if (!rt) return;
+      // Only the extension itself may run this (it injects the command from a headless pi, where
+      // ctx.mode is "rpc"). A person typing it in a terminal gets an explanation, nothing else.
+      if (ctx.mode === "tui") {
+        ctx.ui.notify("📱 这是扩展内部命令：后台 pi 接回飞书时自动触发，不需要手动执行。", "info");
+        return;
+      }
       const target = rt.state.lastSessionFile ?? readLock(rt.cfg.appId)?.sessionFile;
       if (!target || target === ctx.sessionManager.getSessionFile()) {
         await connect(ctx, { steal: false });

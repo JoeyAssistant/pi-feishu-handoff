@@ -635,6 +635,18 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
+  it("/feishu-follow is internal: typed in a terminal it explains itself and does nothing", async () => {
+    const { pi, dir } = await boot({ owner: "ou_me" });
+    try {
+      pi.switchedTo.length = 0;
+      await pi.commands.get("feishu-follow")!.handler("", pi.ctx); // ctx.mode is "tui" in the harness
+      expect(pi.switchedTo).toEqual([]);
+      expect(pi.notes.pop()).toContain("内部命令");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a fresh pi in a project with autoStart connects on its own — no command, no daemon env", async () => {
     const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
