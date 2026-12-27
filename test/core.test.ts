@@ -77,18 +77,19 @@ describe("gateway lock", () => {
     }
     expect(readLock(appId)).toBeNull();
   });
-  it("steal rewrites the token so the previous holder loses on next heartbeat", () => {
+  it("a live holder is never displaced; only a dead or silent holder loses the lock", () => {
     const appId = "cli_0123456789abcdef";
-    const a = acquireLock(appId, { role: "rpc", cwd: "/tmp/a" });
-    const b = acquireLock(appId, { role: "tui", cwd: "/tmp/b", steal: true });
-    expect(b.status).toBe("acquired");
+    const a = acquireLock(appId, { role: "tui", cwd: "/tmp/a" });
+    expect(a.status).toBe("acquired");
+    const b = acquireLock(appId, { role: "tui", cwd: "/tmp/b" });
+    expect(b.status).toBe("busy");
     if (a.status === "acquired") {
-      expect(a.lock.heartbeat()).toBe(false);
-      a.lock.release(); // no-op since not ours anymore
-      expect(readLock(appId)).toBeTruthy();
+      expect(readLock(appId)!.token).toBe(a.lock.record.token); // the refusal did not touch the record
+      a.lock.release();
     }
-    if (b.status === "acquired") b.lock.release();
-    expect(lockPath(appId)).toContain(appId);
+    const c = acquireLock(appId, { role: "tui", cwd: "/tmp/c" });
+    expect(c.status).toBe("acquired");
+    if (c.status === "acquired") c.lock.release();
   });
   it("treats dead pids and old heartbeats as stale", () => {
     const base: LockRecord = { appId: "x", pid: process.pid, token: "t", role: "tui", cwd: "/", sessionFile: null, startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), connection: "connected" };

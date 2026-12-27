@@ -37,7 +37,7 @@ I used the existing Feishu bridges for pi and hit the same wall every time: repl
 | Streaming | CardKit element stream → static card → text, auto-degrade | card patch, no throttle | CardKit | card patch | card patch |
 | Status strip | phase · model · elapsed · tokens · turns · tools | — | timeline + footer | progress card | hidden |
 | Terminal ↔ phone | mirror terminal runs to the bound chat | — | — | takeover + mirror | — |
-| Lifecycle | **host-owned**: connects at session start when configured, never installs daemons; gateway lock hand-off between two pi processes | — | — | launchd/systemd | daemon |
+| Lifecycle | **host-owned**: connects at session start when configured, never installs daemons; **one bot, one pi** — a second live pi is refused, never steals | — | — | launchd/systemd | daemon |
 | Inbound images | base64 to the model + file on disk | path text only | ✓ | — | ✓ |
 | Auth | owner auto-bind or 6-digit code, allowlist | none | allowlist | binding code | first caller |
 | Tests | 69 (routing, streaming, lock, errors, card controls, persistence) | 0 | ✓ | 159 | 252 |
@@ -122,7 +122,7 @@ Feishu ◀──CardKit / patch / text── stream.ts ◀───────�
 - **Settle semantics.** The queue drains on `agent_settled`, never on `agent_end`, so retries and compaction-retries don't wedge it.
 - **Queue cards.** A message that arrives while pi is busy immediately gets a `⏳ 排队中 · 前面还有 N 条` card; the same card becomes the reply.
 - **Streaming with a floor.** CardKit element streaming (typewriter) → static card patch (≤5 QPS) → plain text. Every path is exercised in tests.
-- **Gateway lock.** One WebSocket per appId. A JSON lock file with a 5 s heartbeat; a dead or silent holder loses it. When two pi processes serve the same bot (a terminal and a headless `pi --mode rpc`), the interactive one takes the lock and the other reconnects once it is released.
+- **Gateway lock: one bot, one pi.** A JSON lock file with a 5 s heartbeat. A second pi that tries to connect while a live holder exists is refused and told who holds the bot — nothing is stolen, no session is switched behind your back. A holder that dies or goes silent loses the lock on its own, so the next `/feishu` simply connects.
 - **No unhandled rejections.** Feishu errors are classified (`rate_limited`, `target_revoked`, `schema`, …) and retried only when it helps.
 
 ## Development

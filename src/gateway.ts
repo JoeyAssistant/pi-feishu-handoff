@@ -5,9 +5,8 @@
  *
  * Ownership is a JSON file written atomically with a heartbeat. A holder that
  * dies (pid gone) or goes silent (heartbeat stale) loses the lock automatically.
- * A TUI that runs `/feishu start` *takes over* from a daemon by rewriting the
- * token; the daemon notices on its next heartbeat and releases its connection,
- * then re-acquires once the TUI process exits (heartbeat goes stale).
+ * A live holder is never displaced: a second pi that tries to connect is told
+ * who holds the bot and refused. One bot, one pi.
  *
  * All file operations are synchronous and tiny; the lock file is rewritten at
  * most once per HEARTBEAT_MS.
@@ -106,22 +105,17 @@ export type AcquireResult =
 export interface AcquireOptions {
   role: HolderRole;
   cwd: string;
-  /** Force takeover even if the holder looks alive (TUI /feishu start). */
-  steal?: boolean;
   sessionFile?: string | null;
 }
 
 /**
- * Acquire the gateway lock for an appId.
- *
- * Without `steal`, fails fast when a live holder exists. With `steal`, the
- * record is rewritten with our token regardless; the previous holder will see
- * the token change on its next heartbeat and disconnect.
+ * Acquire the gateway lock for an appId. Fails fast with `busy` while a live
+ * holder exists; a dead or silent holder's record is simply overwritten.
  */
 export function acquireLock(appId: string, options: AcquireOptions): AcquireResult {
   const path = lockPath(appId);
   const existing = readLock(appId);
-  if (existing && existing.token && !isStale(existing) && !options.steal) {
+  if (existing && existing.token && !isStale(existing)) {
     return { status: "busy", holder: existing };
   }
   const record: LockRecord = {

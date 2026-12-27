@@ -409,64 +409,60 @@ describe("integration (real index.ts, fake transport)", () => {
     }
   });
 
-  it("phone → desk: /feishu start offers to continue the daemon's session and records the steal intent", async () => {
+  it("one bot, one pi: a second pi is refused while another live process holds the lock", async () => {
+    const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
     try {
-      // Simulate a daemon holding the lock on another session file.
-      const fs = await import("node:fs");
-      const other = join(dir, "other.jsonl");
-      fs.writeFileSync(other, JSON.stringify({ type: "message", message: { role: "user", content: "手机上的对话" } }) + "\n");
-      const { acquireLock } = await import("../src/gateway.js");
-      const holder = acquireLock("cli_0123456789abcdef", { role: "rpc", cwd: "/tmp", sessionFile: other });
+      const { acquireLock, readLock } = await import("../src/gateway.js");
+      const holder = acquireLock("cli_0123456789abcdef", { role: "rpc", cwd: "/tmp/other", sessionFile: "/tmp/other/s.jsonl" });
       expect(holder.status).toBe("acquired");
-      // Our own /feishu start must see role=rpc holder → confirm → switchSession(other), not connect.
-      await pi.commands.get("feishu")!.handler("start", pi.ctx);
-      expect(pi.switchedTo).toEqual([other]);
-      const intent = JSON.parse(fs.readFileSync(join(dir, "intent.json"), "utf8"));
-      expect(intent.steal).toBe(true);
+      await pi.commands.get("feishu")!.handler("", pi.ctx);
+      expect(fakeTransport.state).toBe("disconnected");
+      expect(pi.notes.pop()).toContain("已被另一个 pi 使用");
+      expect(fs.existsSync(join(dir, "project", ".pi", "settings.json"))).toBe(false); // refused = nothing persisted
+      expect(readLock("cli_0123456789abcdef")!.pid).toBe(process.pid); // the holder was not displaced
       if (holder.status === "acquired") holder.lock.release();
+      // Holder gone → the same command now connects.
+      await pi.commands.get("feishu")!.handler("", pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("desk → phone: daemon follows the last served session via /feishu-follow", async () => {
+  it("a headless pi (rpc mode) does not connect while another pi holds the bot; it does once the lock is free", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fp-"));
     process.env.PI_FEISHU_HANDOFF_HOME = dir;
     process.env.PI_FEISHU_HANDOFF_DAEMON = "1";
     try {
       const fs = await import("node:fs");
       fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
-      // The TUI recorded the session it served.
-      fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: "ou_me", mirrorChatId: "oc_HOME", lastSessionFile: join(dir, "tui-session.jsonl") }));
-      fs.writeFileSync(join(dir, "tui-session.jsonl"), "{}\n");
+      fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: "ou_me", mirrorChatId: "oc_HOME" }));
+      vi.resetModules(); // gateway.js caches STATE_DIR at import: start fresh so the lock lands in this test's dir
+      const { acquireLock, readLock, lockPath } = await import("../src/gateway.js");
+      const tui = acquireLock("cli_0123456789abcdef", { role: "tui", cwd: "/tmp" });
+      // The "other" pi lives in another process: point the record at a live foreign pid.
+      const rec = readLock("cli_0123456789abcdef")!;
+      fs.writeFileSync(lockPath("cli_0123456789abcdef"), JSON.stringify({ ...rec, pid: process.ppid }));
+      fakeTransport.state = "disconnected"; // the fake is shared across tests; the previous one ended connected
       vi.resetModules();
       const mod = await import(`../src/index.ts`);
       const pi = makePi();
       pi.ctx.mode = "rpc";
-      pi.ctx.sessionManager.getSessionFile = () => join(dir, "daemon-session.jsonl");
       mod.default(pi.api);
       await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
-      expect(fakeTransport.state).toBe("connected");
-      // TUI steals the lock → daemon's heartbeat sees the token change → onLockLost → disconnect → reclaim timer.
-      const { acquireLock } = await import("../src/gateway.js");
-      const tui = acquireLock("cli_0123456789abcdef", { role: "tui", cwd: "/tmp", steal: true, sessionFile: join(dir, "tui-session.jsonl") });
-      // What the real TUI does in connect(): records the session it serves.
-      fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: "ou_me", mirrorChatId: "oc_HOME", lastSessionFile: join(dir, "tui-session.jsonl") }));
-      await new Promise((r) => setTimeout(r, 5_800)); // heartbeat 5s
       expect(fakeTransport.state).toBe("disconnected");
-      // TUI releases; within the reclaim delay (3s) the daemon must invoke /feishu-follow.
+      expect(pi.notes.some((n) => n.includes("已被另一个 pi 使用"))).toBe(true);
       if (tui.status === "acquired") tui.lock.release();
-      await new Promise((r) => setTimeout(r, 3_800));
-      // /feishu-follow was dispatched as a command (expandPromptTemplates) → our fake records it in sent.
-      expect(pi.sent).toContain("/feishu-follow");
-      await pi.commands.get("feishu-follow")!.handler("", pi.ctx);
-      expect(pi.switchedTo).toEqual([join(dir, "tui-session.jsonl")]);
+      fs.rmSync(lockPath("cli_0123456789abcdef"), { force: true });
+      // No background retry loop: a person (or the host) decides when to try again.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(fakeTransport.state).toBe("disconnected");
     } finally {
       delete process.env.PI_FEISHU_HANDOFF_DAEMON;
       rmSync(dir, { recursive: true, force: true });
     }
-}, 20_000);
+  });
 
   it("/model lists the catalog and switches by provider/id or bare id", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
@@ -526,7 +522,7 @@ describe("stale lock recovery (2026-12-25 regression)", () => {
     try {
       const appId = "cli_0123456789abcdef";
       fs.writeFileSync(join(dir, `gateway-${appId}.json`), JSON.stringify({ appId, pid: 999_999, token: "t".repeat(32), role: "rpc", cwd: "/tmp", sessionFile: "/tmp/x.jsonl", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), connection: "connected" }));
-      const r = acquireLock(appId, { role: "rpc", cwd: dir, steal: false, sessionFile: "/tmp/y.jsonl" });
+      const r = acquireLock(appId, { role: "rpc", cwd: dir, sessionFile: "/tmp/y.jsonl" });
       expect(r.status).toBe("acquired");
       expect(readLock(appId)?.pid).toBe(process.pid);
     } finally {
@@ -630,18 +626,6 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       await pi.commands.get("feishu")!.handler("off", pi.ctx);
       expect(fakeTransport.state).toBe("disconnected");
       expect(JSON.parse(fs.readFileSync(settings, "utf8"))).toEqual({ packages: ["npm:x"], feishuHandoff: { mirrorTerminal: false, autoStart: false } });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("/feishu-follow is internal: typed in a terminal it explains itself and does nothing", async () => {
-    const { pi, dir } = await boot({ owner: "ou_me" });
-    try {
-      pi.switchedTo.length = 0;
-      await pi.commands.get("feishu-follow")!.handler("", pi.ctx); // ctx.mode is "tui" in the harness
-      expect(pi.switchedTo).toEqual([]);
-      expect(pi.notes.pop()).toContain("内部命令");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

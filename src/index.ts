@@ -10,7 +10,7 @@
  * Scope: the channel only. The extension connects when the session starts (if configured),
  * disconnects when the session ends, and never manages the pi process's lifecycle — keeping a
  * session alive is the host's job (a terminal, pi-web, or whatever launched `pi --mode rpc`).
- * A gateway lock hands the WebSocket between two pi processes serving the same bot.
+ * One bot serves one pi at a time: the gateway lock refuses a second live holder instead of handing the socket over.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -34,7 +34,7 @@ interface PersistedState {
   mirrorChatId: string | null;
   bindingCode: string | null;
   bindingCodeExpiresAt: number | null;
-  /** Session the lock holder was serving last; the other side (TUI ↔ daemon) follows it. */
+  /** Session this process was serving when last connected (diagnostics; the lock record carries it too). */
   lastSessionFile: string | null;
 }
 
@@ -114,7 +114,7 @@ export default function (pi: ExtensionAPI) {
     owner: rt?.state.owner ?? null,
     allowlist: rt?.cfg.allowlist ?? [],
     // A new owner may be bound whenever none exists: the first DM sender claims it
-    // (daemon has no terminal to show a code). `/bind <code>` still works after /feishu reset.
+    // (a headless pi has no terminal to show a code). `/bind <code>` still works after /feishu reset.
     bindable: rt?.state.owner == null,
   });
 
@@ -128,15 +128,15 @@ export default function (pi: ExtensionAPI) {
   // ── connection ───────────────────────────────────────────────────────────
   let connecting: Promise<string> | null = null;
   let degradeNotified = false;
-  const connect = (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
+  const connect = (ctx: ExtensionContext | null): Promise<string> => {
     if (rt?.transport?.state === "connected") return Promise.resolve("already");
     if (connecting) return connecting; // single-flight: a second /feishu waits for the first
-    connecting = connectInner(ctx, opts).finally(() => {
+    connecting = connectInner(ctx).finally(() => {
       connecting = null;
     });
     return connecting;
   };
-  const connectInner = async (ctx: ExtensionContext | null, opts: { steal?: boolean } = {}): Promise<string> => {
+  const connectInner = async (ctx: ExtensionContext | null): Promise<string> => {
     // Project settings are read from the session's cwd, not the process cwd (pi-web's cwd is its own dir).
     const cfg = loadConfig({ cwd: ctx?.cwd ?? process.cwd(), flags: { appId: pi.getFlag("feishu-handoff-app-id") as string, appSecret: pi.getFlag("feishu-handoff-app-secret") as string, domain: pi.getFlag("feishu-handoff-domain") as string } });
     assertConfigured(cfg);
@@ -144,10 +144,10 @@ export default function (pi: ExtensionAPI) {
 
     const role = (ctx?.mode ?? (process.env[DAEMON_ENV] === "1" ? "rpc" : "unknown")) as Runtime["role"];
     const cwd = ctx?.cwd ?? process.cwd();
-    const acquired = acquireLock(cfg.appId, { role, cwd, steal: opts.steal ?? role !== "rpc", sessionFile: ctx?.sessionManager.getSessionFile() ?? null });
+    // One bot, one pi: a live holder is never displaced. A dead or silent holder loses the lock on its own.
+    const acquired = acquireLock(cfg.appId, { role, cwd, sessionFile: ctx?.sessionManager.getSessionFile() ?? null });
     if (acquired.status === "busy") {
-      const who = describeHolder(acquired.holder);
-      return `busy: ${who}`;
+      return `busy: ${describeHolder(acquired.holder)}`;
     }
 
     // Fresh runtime (keep persisted state and dedupe across reconnects).
@@ -248,74 +248,12 @@ export default function (pi: ExtensionAPI) {
     void queued;
   };
 
-  let reclaimTimer: NodeJS.Timeout | null = null;
-  let intent: { steal?: boolean } = {};
-  const intentFile = join(STATE_DIR, "intent.json");
-  const readIntent = () => {
-    try {
-      intent = JSON.parse(readFileSync(intentFile, "utf8"));
-      unlinkSync(intentFile);
-    } catch {
-      intent = {};
-    }
-    return intent;
-  };
-
-  /** Daemon only: after a TUI released the lock, follow the session it was serving. */
-  const scheduleReclaim = () => {
-    if (process.env[DAEMON_ENV] !== "1" || reclaimTimer) return;
-    const tick = async () => {
-      reclaimTimer = null;
-      if (rt?.transport) return;
-      const ctx = rt?.pendingCommandCtx;
-      if (!ctx) return;
-      if (!ctx.isIdle()) {
-        // A Feishu task is still running here; let it settle before switching sessions.
-        reclaimTimer = setTimeout(tick, 5_000);
-        reclaimTimer.unref?.();
-        return;
-      }
-      const cfg = rt?.cfg ?? loadConfig({ cwd: ctx.cwd, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
-      const holder = readLock(cfg.appId);
-      if (holder && holder.pid !== process.pid) {
-        reclaimTimer = setTimeout(tick, 5_000);
-        reclaimTimer.unref?.();
-        return;
-      }
-      // Re-read state from disk: the TUI (another process) recorded what it served.
-      const onDisk = loadState();
-      if (rt) rt.state.lastSessionFile = onDisk.lastSessionFile ?? rt.state.lastSessionFile;
-      const target = holder?.sessionFile ?? onDisk.lastSessionFile ?? null;
-      const current = ctx.sessionManager.getSessionFile();
-      if (target && target !== current) {
-        dbg(`reclaim: following session ${target}`);
-        // switchSession reloads the runtime from disk (fresh view of what the TUI wrote);
-        // the new instance auto-connects because PI_FEISHU_HANDOFF_DAEMON=1.
-        pi.sendUserMessage("/feishu-follow", { expandPromptTemplates: true });
-        return;
-      }
-      dbg("reclaim: lock free, reconnecting in place");
-      try {
-        await connect(ctx, { steal: false });
-        notify(ctx, "📱 飞书已重新接管（daemon）", "info");
-      } catch (error) {
-        dbg("reclaim connect failed:", (error as Error).message);
-        reclaimTimer = setTimeout(tick, 15_000);
-        reclaimTimer.unref?.();
-      }
-    };
-    reclaimTimer = setTimeout(tick, 3_000);
-    reclaimTimer.unref?.();
-  };
-
   const onLockLost = async (reason: "taken-over" | "removed") => {
     if (!rt) return;
-    const ctx = rt.pendingCommandCtx;
-    await disconnect(reason === "taken-over" ? "另一个 pi 进程接管了飞书连接" : "锁已释放");
-    rt.pendingCommandCtx = ctx;
-    scheduleReclaim();
+    // Only a holder judged dead or silent loses the lock this way (another pi took the stale lock,
+    // or the file was removed). Disconnect and say so; a person decides what connects next.
+    await disconnect(reason === "taken-over" ? "本进程被判失联，飞书连接已被另一个 pi 接管" : "锁已释放");
   };
-
 
   // ── inbound ──────────────────────────────────────────────────────────────
   const onMessage = async (message: InboundMessage, ctx: ExtensionContext | null) => {
@@ -738,31 +676,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── terminal commands ────────────────────────────────────────────────────
-  pi.registerCommand("feishu-follow", {
-    description: "内部命令：后台 pi 接回飞书时切到对方最后服务的会话；由扩展自己触发",
-    handler: async (_args, ctx) => {
-      if (!rt) return;
-      // Only the extension itself may run this (it injects the command from a headless pi, where
-      // ctx.mode is "rpc"). A person typing it in a terminal gets an explanation, nothing else.
-      if (ctx.mode === "tui") {
-        ctx.ui.notify("📱 这是扩展内部命令：后台 pi 接回飞书时自动触发，不需要手动执行。", "info");
-        return;
-      }
-      const target = rt.state.lastSessionFile ?? readLock(rt.cfg.appId)?.sessionFile;
-      if (!target || target === ctx.sessionManager.getSessionFile()) {
-        await connect(ctx, { steal: false });
-        return;
-      }
-      if (!existsSync(target)) {
-        dbg("feishu-follow: session file gone, reconnecting in place");
-        await connect(ctx, { steal: false });
-        return;
-      }
-      writeJsonAtomic(join(STATE_DIR, "handoff.json"), { wasConnected: true, parked: [], at: Date.now() });
-      await (ctx as unknown as { switchSession: (p: string) => Promise<unknown> }).switchSession(target);
-    },
-  });
-
   /** Write `feishuHandoff.autoStart` into the project's .pi/settings.json so the next pi here connects by itself. */
   const setProjectAutoStart = (cwd: string, enabled: boolean): string | null => {
     const file = join(cwd, ".pi", "settings.json");
@@ -790,25 +703,10 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     ctx.ui.setStatus("feishu-handoff", "飞书连接中…");
-    // Phone → desk: if a daemon is serving another session, offer to continue it here.
-    const cfgNow = loadConfig({ cwd: ctx.cwd, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
-    const holder = readLock(cfgNow.appId);
-    const theirs = holder?.role === "rpc" ? holder.sessionFile ?? loadState().lastSessionFile : loadState().lastSessionFile;
-    const mine = ctx.sessionManager.getSessionFile();
-    if (theirs && theirs !== mine && existsSync(theirs) && ctx.mode === "tui") {
-      const label = sessionLabel(theirs);
-      const take = await ctx.ui.confirm("接续飞书会话", `后台 pi 正在服务会话 ${label}。\n切换到该会话并由终端接管飞书？\n(「否」= 用当前终端会话接管)`);
-      if (take) {
-        writeJsonAtomic(intentFile, { steal: true });
-        writeJsonAtomic(join(STATE_DIR, "handoff.json"), { wasConnected: false, parked: [], at: Date.now() });
-        await (ctx as unknown as { switchSession: (p: string) => Promise<unknown> }).switchSession(theirs);
-        return;
-      }
-    }
     try {
-      const result = await connect(ctx, { steal: true });
+      const result = await connect(ctx);
       if (result.startsWith("busy:")) {
-        ctx.ui.notify(`📱 飞书连接被占用：${result.slice(6)}。再执行一次 /feishu 可强制接管。`, "warning");
+        ctx.ui.notify(`📱 这个飞书机器人已被另一个 pi 使用：${result.slice(6)}。同一个机器人同一时刻只允许一个 pi 连接——关掉它，或等它退出后再 /feishu。`, "warning");
         return;
       }
       setProjectAutoStart(ctx.cwd, true);
@@ -932,7 +830,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     // Session replaced (/new, /resume, /reload): keep state, drop the connection;
-    // the new session_start rebinds ctx and reconnects (daemon) or waits for /feishu start.
+    // the new session_start rebinds ctx and reconnects when configured.
     rt.pendingCommandCtx = null;
     rt.stopLock?.();
     rt.stopLock = null;
@@ -947,38 +845,21 @@ export default function (pi: ExtensionAPI) {
     if (process.env[DAEMON_ENV] === "1") setStatus(ctx, "📱 飞书 daemon");
     if (rt) {
       rt.pendingCommandCtx = ctx;
-      // Holding the lock while switching sessions (/resume, /new): the daemon must follow the new one.
+      // Holding the lock while switching sessions (/resume, /new): the lock now names the new session.
       if (rt.transport) recordSession(ctx);
     }
     const cfg = loadConfig({ cwd: ctx.cwd, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
-    const handoffFile = join(STATE_DIR, "handoff.json");
-    let handoff: { parked?: unknown[]; wasConnected?: boolean; at?: number } = {};
-    if (event.reason === "new" || event.reason === "resume") {
-      try {
-        handoff = JSON.parse(readFileSync(handoffFile, "utf8"));
-        unlinkSync(handoffFile);
-      } catch {
-        /* no handoff */
-      }
-    }
-    const steal = readIntent().steal === true;
-    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart || !!handoff.wasConnected || steal;
-    dbg(`wantAuto=${wantAuto} steal=${steal} handoff=${JSON.stringify(handoff).slice(0, 80)} transport=${rt?.transport?.state ?? "none"}`);
+    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart;
+    dbg(`wantAuto=${wantAuto} transport=${rt?.transport?.state ?? "none"}`);
     if (!wantAuto || rt?.transport) return;
     try {
-      const outcome = await connect(ctx, { steal: !!steal });
+      const outcome = await connect(ctx);
       if (outcome.startsWith("busy")) {
-        // The lock is held by someone else (a stale process that has not released yet, or the TUI).
-        // Do not claim success: say so, and — as the daemon — keep trying to reclaim it.
         dbg(`auto-connect busy role=${rt?.role ?? "rpc"} holder=${outcome.slice(6, 80)}`);
-        notify(ctx, `飞书暂时被另一进程占用（${outcome.slice(6, 60)}），等待其释放后自动接管`, "warning");
-        scheduleReclaim();
+        notify(ctx, `飞书机器人已被另一个 pi 使用（${outcome.slice(6, 60)}），本进程不连接`, "warning");
         return;
       }
       dbg(`auto-connect ok role=${rt?.role}`);
-      const parked = (handoff.parked as Array<{ chatId: string; text: string; images: ImageAttachment[]; replyTo?: string }> | undefined) ?? [];
-      for (const entry of parked) rt!.router.enqueueWithCard(entry, footerFor(ctx, entry.chatId));
-      if (parked.length && ctx.isIdle()) rt!.router.drainQueued(ctx, handOff(ctx));
       if (event.reason === "new" || event.reason === "resume") void announceSession(ctx, event.reason).catch(() => {});
     } catch (error) {
       dbg("connect failed:", (error as Error).message);
@@ -994,30 +875,6 @@ export default function (pi: ExtensionAPI) {
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
-/** Short human label for a session file: its name if set, else the first user message, else the id. */
-function sessionLabel(path: string): string {
-  try {
-    const text = readFileSync(path, "utf8");
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const e = JSON.parse(line) as { type?: string; name?: string; message?: { role?: string; content?: unknown } };
-        if (e.type === "session_name" && e.name) return `「${e.name}」`;
-        if (e.type === "message" && e.message?.role === "user") {
-          const c = e.message.content;
-          const t = typeof c === "string" ? c : Array.isArray(c) ? (c.find((x) => (x as { type?: string }).type === "text") as { text?: string } | undefined)?.text ?? "" : "";
-          if (t) return `「${t.replace(/\s+/g, " ").slice(0, 30)}」`;
-        }
-      } catch {
-        /* skip */
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-  return path.split("/").pop()?.slice(0, 16) ?? path;
-}
-
 type ModelLike = { provider: string; id: string };
 function catalog(ctx: ExtensionContext): ModelLike[] {
   const scoped = (ctx as unknown as { scopedModels?: Array<{ model: ModelLike }> }).scopedModels ?? [];
