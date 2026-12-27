@@ -648,7 +648,7 @@ export default function (pi: ExtensionAPI) {
     if (agent) run.agentFrom = agent;
     updateModel(ctx, run);
     run.stream.setPhase("starting", { model: run.model });
-    setStatus(ctx, run.origin === "feishu" ? "📱 飞书任务进行中" : "📱 终端任务 · 镜像到飞书");
+    setStatus(ctx, run.origin === "feishu" ? "📱 飞书任务进行中" : "📱 任务进行中 · 镜像到飞书");
   });
 
   pi.on("turn_start", async (_event, _ctx) => {

@@ -252,7 +252,7 @@ export function buildCard(input: BuildCardInput) {
 }
 
 export function headerTitle(phase: RunPhase, origin: "feishu" | "terminal"): string {
-  const who = origin === "feishu" ? "Pi" : "Pi · 终端任务";
+  const who = origin === "feishu" ? "Pi" : "Pi · 本机任务";
   switch (phase) {
     case "done":
       return `${who}`;
