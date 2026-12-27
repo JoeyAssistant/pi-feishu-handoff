@@ -35,7 +35,7 @@
 | 流式 | CardKit 元素流 → 静态卡 → 纯文本，自动降级 | 整卡 patch，无节流 | CardKit | 整卡 patch | 整卡 patch |
 | 状态条 | 阶段 · 模型 · 耗时 · token · 轮次 · 工具数 | — | 时间线 + 页脚 | 进度卡 | 隐藏 |
 | 终端 ↔ 手机 | 终端任务镜像到绑定聊天 | — | — | 接管 + 镜像 | — |
-| 7×24 在线 | launchd/systemd daemon，网关锁接力 | — | — | launchd/systemd | daemon |
+| 生命周期 | **宿主负责**：会话启动时按配置连接，从不装 daemon；**一个机器人一个 pi**——第二个活着就被拒绝，从不抢 | — | — | launchd/systemd | daemon |
 | 入站图片 | base64 进模型 + 落盘 | 只给路径文本 | ✓ | — | ✓ |
 | 鉴权 | Owner 自动绑定或 6 位码，allowlist | 无 | allowlist | 绑定码 | 首个来电者 |
 | 测试 | 53（路由 / 流式 / 锁 / 错误 / 端到端） | 0 | ✓ | 159 | 252 |
@@ -85,7 +85,7 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 | 命令 | 作用 |
 |---|---|
-| `/feishu` | 连接（需要时从另一个服务同一机器人的 pi 手里接管；无 Owner 时显示绑定码），并把自动连接设为本项目默认。已连接则显示状态。 |
+| `/feishu` | 连接（已有另一个 pi 持有这个机器人时会被拒绝并告知是谁；无 Owner 时显示绑定码），并把自动连接设为本项目默认。已连接则显示状态。 |
 | `/feishu off` | 现在断开，并关掉本项目的自动连接。 |
 | `/feishu status` | 连接、锁持有者、Owner、模型、运行、队列 |
 | `/feishu send [oc_xxx] <markdown>` | 推送内容到绑定的聊天 |
@@ -120,7 +120,7 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 - **结束语义。** 队列在 `agent_settled` 时排空，绝不在 `agent_end`，所以自动重试、压缩重试不会把队列卡死。
 - **排队卡片。** pi 忙时来的消息立刻得到一张 `⏳ 排队中 · 前面还有 N 条` 卡片；同一张卡随后变成回复。
 - **流式有底线。** CardKit 元素流（打字机）→ 整卡 patch（≤5 QPS）→ 纯文本。每条路径都有测试。
-- **网关锁。** 每个 appId 只有一条 WebSocket。JSON 锁文件 + 5 秒心跳；持有者死亡或沉默即失去锁；TUI 从 daemon 手里抢锁，TUI 退出后 daemon 3 秒内自动接管。
+- **网关锁：一个机器人一个 pi。** 每个 appId 只有一条 WebSocket。JSON 锁文件 + 5 秒心跳；已有存活持有者时第二个 pi 被拒绝并得知持有者是谁——不抢锁、不背后切会话；持有者死亡或沉默即失去锁，下一次 `/feishu` 直接连上。
 - **没有未处理的 rejection。** 飞书错误被分类（`rate_limited`、`target_revoked`、`schema`……），只在有意义时重试。
 
 ## 开发
@@ -129,7 +129,6 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 npm install
 npm run typecheck && npm test
 npx tsx scripts/probe.ts           # 凭证 / 权限 / WS / CardKit 探针
-npx tsx scripts/install-daemon.ts ~/Workspace   # 直接安装 launchd daemon
 ```
 
 目录：`src/index.ts`（接线）· `transport.ts`（Lark SDK）· `inbound.ts`（鉴权 + 命令）· `runs.ts`（路由 + 队列）· `stream.ts`（卡片状态机）· `render.ts`（卡片 JSON）· `gateway.ts`（锁）· `errors.ts` · `config.ts`。
