@@ -426,6 +426,7 @@ describe("integration (real index.ts, fake transport)", () => {
       // A host without a terminal (pi-web) reads the reason from the status bar, not from a stale "连接中".
       expect(lastStatus(pi)).toContain("飞书被占用");
       expect(fs.existsSync(join(dir, "project", ".pi", "settings.json"))).toBe(false); // refused = nothing persisted
+      expect(fs.existsSync(join(dir, "bindings.json"))).toBe(false);
       expect(readLock("cli_0123456789abcdef")!.pid).toBe(process.pid); // the holder was not displaced
       if (holder.status === "acquired") holder.lock.release();
       // Holder gone → the same command now connects.
@@ -616,22 +617,59 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
-  it("/feishu connects and makes autoStart the project default; /feishu off disconnects and turns it off", async () => {
+  it("/feishu connects and binds *this session*; /feishu off disconnects and unbinds; the directory's settings are left alone", async () => {
     const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
     try {
+      const bindings = join(dir, "bindings.json");
       const settings = join(dir, "project", ".pi", "settings.json");
-      expect(fs.existsSync(settings)).toBe(false);
-      await pi.commands.get("feishu")!.handler("", pi.ctx); // no argument = connect
+      expect(fs.existsSync(bindings)).toBe(false);
+      await pi.commands.get("feishu")!.handler("", pi.ctx);
       expect(fakeTransport.state).toBe("connected");
-      expect(JSON.parse(fs.readFileSync(settings, "utf8"))).toEqual({ feishuHandoff: { autoStart: true } });
-      expect(pi.notes.pop()).toContain("自动连接");
+      expect(JSON.parse(fs.readFileSync(bindings, "utf8"))).toMatchObject({ "/tmp/project/s.jsonl": { app: null } });
+      expect(fs.existsSync(settings)).toBe(false); // nothing directory-wide is written
+      expect(pi.notes.pop()).toContain("这条会话再次打开时会自动重连");
 
-      // An existing settings file keeps its other keys.
-      fs.writeFileSync(settings, JSON.stringify({ packages: ["npm:x"], feishuHandoff: { mirrorTerminal: false } }));
       await pi.commands.get("feishu")!.handler("off", pi.ctx);
       expect(fakeTransport.state).toBe("disconnected");
-      expect(JSON.parse(fs.readFileSync(settings, "utf8"))).toEqual({ packages: ["npm:x"], feishuHandoff: { mirrorTerminal: false, autoStart: false } });
+      expect(JSON.parse(fs.readFileSync(bindings, "utf8"))).toEqual({});
+      expect(pi.notes.pop()).toContain("不再自动重连");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a session that was bound reconnects on its own when it is opened again — with the app it was bound to; an unbound one does not", async () => {
+    const fs = await import("node:fs");
+    const { dir } = await (async () => {
+      const d = mkdtempSync(join(tmpdir(), "fp-"));
+      process.env.PI_FEISHU_HANDOFF_HOME = d;
+      return { dir: d };
+    })();
+    try {
+      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "d" }));
+      fs.mkdirSync(join(dir, "apps"), { recursive: true });
+      fs.writeFileSync(join(dir, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
+      // Session A is bound to alpha; session B is not bound; the directory's default app is irrelevant.
+      fs.writeFileSync(join(dir, "bindings.json"), JSON.stringify({ "/tmp/project/a.jsonl": { app: "alpha", at: "2026-12-27T00:00:00Z" } }));
+      vi.resetModules(); // config.ts caches STATE_DIR at import: start fresh so the lock lands in this test's dir
+      const { readLock } = await import("../src/gateway.js");
+      const mod = await import(`../src/index.ts`);
+      const pi = makePi();
+      pi.ctx.cwd = join(dir, "project");
+      pi.ctx.mode = "tui";
+      mod.default(pi.api);
+
+      pi.ctx.sessionManager.getSessionFile = () => "/tmp/project/b.jsonl";
+      fakeTransport.state = "disconnected";
+      await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
+      expect(fakeTransport.state).toBe("disconnected");
+
+      pi.ctx.sessionManager.getSessionFile = () => "/tmp/project/a.jsonl";
+      await pi.api.emit("session_start", { reason: "resume" }, pi.ctx);
+      expect(fakeTransport.state).toBe("connected");
+      expect(readLock("cli_00000000000000f1")).not.toBeNull();
+      expect(readLock("cli_0123456789abcdef")).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -703,7 +741,7 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
-  it("/feishu <app> binds the project to a named Feishu app: settings get the name, the lock is that app's", async () => {
+  it("/feishu <app> connects with that app, remembers it for this session and makes it the directory default", async () => {
     const fs = await import("node:fs");
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
     try {
@@ -711,7 +749,8 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       fs.writeFileSync(join(dir, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
       await pi.commands.get("feishu")!.handler("alpha", pi.ctx);
       expect(fakeTransport.state).toBe("connected");
-      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8"))).toEqual({ feishuHandoff: { app: "alpha", autoStart: true } });
+      expect(JSON.parse(fs.readFileSync(join(dir, "project", ".pi", "settings.json"), "utf8"))).toEqual({ feishuHandoff: { app: "alpha" } });
+      expect(JSON.parse(fs.readFileSync(join(dir, "bindings.json"), "utf8"))).toMatchObject({ "/tmp/project/s.jsonl": { app: "alpha" } });
       const { readLock } = await import("../src/gateway.js");
       expect(readLock("cli_00000000000000f1")).not.toBeNull();
       expect(readLock("cli_0123456789abcdef")).toBeNull();
@@ -729,18 +768,4 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
-  it("a fresh pi in a project with autoStart connects on its own — no command, no daemon env", async () => {
-    const fs = await import("node:fs");
-    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
-    try {
-      const settings = join(dir, "project", ".pi", "settings.json");
-      fs.mkdirSync(join(dir, "project", ".pi"), { recursive: true });
-      fs.writeFileSync(settings, JSON.stringify({ feishuHandoff: { autoStart: true } }));
-      await pi.api.emit("session_start", { reason: "startup" }, pi.ctx);
-      await new Promise((r) => setTimeout(r, 20));
-      expect(fakeTransport.state).toBe("connected");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
 });

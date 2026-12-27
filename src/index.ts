@@ -17,6 +17,7 @@ import { Type } from "typebox";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, APPS_DIR, assertConfigured, listApps, loadConfig, maskSecret, STATE_DIR } from "./config.js";
+import { bindingFor, removeBinding, setBinding } from "./bindings.js";
 import { classifyError, FeishuError, sleep } from "./errors.js";
 import { acquireLock, describeHolder, formatDuration, readLock, type GatewayLock } from "./gateway.js";
 import { COMMANDS, SeenMessages, decide, renderHelp, writeJsonAtomic, STATE_FILE, type AuthState } from "./inbound.js";
@@ -158,20 +159,20 @@ export default function (pi: ExtensionAPI) {
   // ── connection ───────────────────────────────────────────────────────────
   let connecting: Promise<string> | null = null;
   let degradeNotified = false;
-  const connect = (ctx: ExtensionContext | null): Promise<string> => {
+  const connect = (ctx: ExtensionContext | null, app?: string | null): Promise<string> => {
     if (rt?.transport?.state === "connected") {
       setStatus(ctx, "📱 飞书已连接"); // a caller may have announced "连接中…" before asking
       return Promise.resolve("already");
     }
     if (connecting) return connecting; // single-flight: a second /feishu waits for the first
-    connecting = connectInner(ctx).finally(() => {
+    connecting = connectInner(ctx, app).finally(() => {
       connecting = null;
     });
     return connecting;
   };
-  const connectInner = async (ctx: ExtensionContext | null): Promise<string> => {
+  const connectInner = async (ctx: ExtensionContext | null, app?: string | null): Promise<string> => {
     // Project settings are read from the session's cwd, not the process cwd (pi-web's cwd is its own dir).
-    const cfg = loadConfig({ cwd: ctx?.cwd ?? process.cwd(), flags: { appId: pi.getFlag("feishu-handoff-app-id") as string, appSecret: pi.getFlag("feishu-handoff-app-secret") as string, domain: pi.getFlag("feishu-handoff-domain") as string } });
+    const cfg = loadConfig({ cwd: ctx?.cwd ?? process.cwd(), app, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string, appSecret: pi.getFlag("feishu-handoff-app-secret") as string, domain: pi.getFlag("feishu-handoff-domain") as string } });
     assertConfigured(cfg);
     if (rt?.transport?.state === "connected") return "already";
 
@@ -732,13 +733,17 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
+  /** Remember that *this session* is on Feishu, with the app it is connected to. False: no session file to key by. */
+  const rememberBinding = (ctx: ExtensionContext): boolean => setBinding(ctx.sessionManager.getSessionFile(), rt?.cfg.app ?? null);
+
   const connectFromTerminal = async (ctx: ExtensionContext, appName?: string): Promise<void> => {
-    // `/feishu <app>`: bind this project to that named app first, so the connection (and every later pi here) uses it.
+    // `/feishu <app>`: that app becomes this directory's default, so a later `/feishu` here needs no name.
     if (appName && !listApps().includes(appName)) {
       const known = listApps();
       ctx.ui.notify(`📱 没有名为「${appName}」的飞书应用。${known.length ? `已有的：${known.join(", ")}。` : ""}在 ${APPS_DIR}/<名字>.json 新建（{"appId":"cli_xxx","appSecret":"xxx"}，权限 0600）。`, "error");
       return;
     }
+    if (appName) setProjectFeishuSetting(ctx.cwd, { app: appName });
     if (rt?.transport?.state === "connected" && !appName) {
       ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
       return;
@@ -747,7 +752,7 @@ export default function (pi: ExtensionAPI) {
     if (rt?.transport?.state === "connected" && appName) {
       if (rt.cfg.app === appName) {
         setStatus(ctx, "📱 飞书已连接");
-        setProjectFeishuSetting(ctx.cwd, { app: appName, autoStart: true });
+        rememberBinding(ctx);
         ctx.ui.notify(`📱 飞书已经连接（应用「${appName}」）`, "info");
         return;
       }
@@ -755,8 +760,7 @@ export default function (pi: ExtensionAPI) {
     }
     setStatus(ctx, "飞书连接中…");
     try {
-      if (appName) setProjectFeishuSetting(ctx.cwd, { app: appName });
-      const result = await connect(ctx);
+      const result = await connect(ctx, appName ?? undefined);
       if (result.startsWith("busy:")) {
         // The refusal goes into the status bar too: a host (pi-web) shows that text where the
         // person clicked, not only in a terminal notification they may never see.
@@ -765,17 +769,18 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`📱 这个飞书机器人已被另一个 pi 使用：${who}。同一个机器人同一时刻只允许一个 pi 连接——关掉它，或等它退出后再 /feishu。`, "warning");
         return;
       }
-      setProjectFeishuSetting(ctx.cwd, { autoStart: true });
+      const remembered = rememberBinding(ctx);
       const which = rt!.cfg.app ? `应用「${rt!.cfg.app}」` : "默认应用";
+      const again = remembered ? "这条会话再次打开时会自动重连" : "临时会话没有文件可记，不会自动重连";
       const owner = rt!.state.owner;
       if (!owner && rt!.cfg.allowlist.length === 0) {
         const code = Math.floor(100000 + Math.random() * 900000).toString();
         rt!.state.bindingCode = code;
         rt!.state.bindingCodeExpiresAt = Date.now() + 10 * 60 * 1000;
         saveState();
-        ctx.ui.notify(`📱 飞书已连接（${which}）；这个目录下的 pi 以后启动即自动连接。尚无 Owner：把机器人加为联系人后发一条消息即自动绑定；或发送 /bind ${code}（10 分钟内有效）。`, "info");
+        ctx.ui.notify(`📱 飞书已连接（${which}）；${again}。尚无 Owner：把机器人加为联系人后发一条消息即自动绑定；或发送 /bind ${code}（10 分钟内有效）。`, "info");
       } else {
-        ctx.ui.notify(`📱 飞书已连接（${which}，${rt!.role}）；这个目录下的 pi 以后启动即自动连接。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
+        ctx.ui.notify(`📱 飞书已连接（${which}，${rt!.role}）；${again}。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
       }
     } catch (error) {
       setStatus(ctx, undefined);
@@ -784,7 +789,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.registerCommand("feishu", {
-    description: "飞书：/feishu 接入 · /feishu <应用名> 绑定到某个飞书应用 · /feishu off 断开",
+    description: "飞书：/feishu 把这条会话接入飞书 · /feishu <应用名> 用指定应用并设为目录默认 · /feishu off 断开",
     getArgumentCompletions: (prefix: string) => [...["off", "status", "send", "reset"], ...listApps()].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
     handler: async (args, ctx) => {
       const [sub, ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
@@ -795,8 +800,8 @@ export default function (pi: ExtensionAPI) {
         case "off":
         case "stop": {
           await disconnect("手动断开");
-          const saved = setProjectFeishuSetting(ctx.cwd, { autoStart: false });
-          ctx.ui.notify(`📱 飞书已断开${saved ? "，这个目录下的 pi 不再自动连接" : ""}。`, "info");
+          const forgotten = removeBinding(ctx.sessionManager.getSessionFile());
+          ctx.ui.notify(`📱 飞书已断开${forgotten ? "，这条会话不再自动重连" : ""}。`, "info");
           return;
         }
         case "status": {
@@ -839,7 +844,7 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("📱 已清除 Owner 绑定。下一位发消息的人（或 /bind）将成为 Owner。", "info");
           return;
         default:
-          // Anything else is read as an app name: `/feishu alpha` binds this project to that bot.
+          // Anything else is read as an app name: `/feishu alpha` connects with that bot and makes it this directory's default.
           // An unknown name gets the list of the ones that exist, from connectFromTerminal.
           return await connectFromTerminal(ctx, sub);
       }
@@ -909,11 +914,14 @@ export default function (pi: ExtensionAPI) {
       if (rt.transport) recordSession(ctx);
     }
     const cfg = loadConfig({ cwd: ctx.cwd, flags: { appId: pi.getFlag("feishu-handoff-app-id") as string } });
-    const wantAuto = process.env[DAEMON_ENV] === "1" || cfg.autoStart;
-    dbg(`wantAuto=${wantAuto} transport=${rt?.transport?.state ?? "none"}`);
+    // A headless pi (PI_FEISHU_HANDOFF_DAEMON=1) always connects; otherwise only a session that
+    // was bound to Feishu does — the binding is the session's, never the directory's.
+    const binding = bindingFor(ctx.sessionManager.getSessionFile());
+    const wantAuto = process.env[DAEMON_ENV] === "1" || binding !== null;
+    dbg(`wantAuto=${wantAuto} boundApp=${binding?.app ?? "-"} transport=${rt?.transport?.state ?? "none"}`);
     if (!wantAuto || rt?.transport) return;
     try {
-      const outcome = await connect(ctx);
+      const outcome = await connect(ctx, binding ? binding.app : undefined);
       if (outcome.startsWith("busy")) {
         dbg(`auto-connect busy role=${rt?.role ?? "rpc"} holder=${outcome.slice(6, 80)}`);
         setStatus(ctx, `飞书被占用：${outcome.slice(6)}`);

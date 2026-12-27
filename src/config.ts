@@ -36,8 +36,6 @@ export interface FeishuConfig {
   maxElementChars: number;
   /** Show thinking blocks in the Feishu transcript. */
   showThinking: boolean;
-  /** Auto-connect when a TUI session starts (daemon always auto-connects). */
-  autoStart: boolean;
   /** Mirror terminal-originated replies to the bound Feishu chat (💻 来自终端). Default true. */
   mirrorTerminal: boolean;
   /** Mirror agent-originated runs (custom messages injected by extensions such as pi-mesh) to the bound chat with a 🤖 badge. Default false. */
@@ -187,6 +185,12 @@ export interface LoadOptions {
   env?: NodeJS.ProcessEnv;
   /** Values supplied via CLI flags (`--feishu-app-id` …). Highest precedence. */
   flags?: { appId?: string; appSecret?: string; domain?: string };
+  /**
+   * Which app to use, regardless of any `app` in the settings: a name selects `apps/<name>.json`,
+   * `null` forces the default app, `undefined` follows the settings (project, then global).
+   * A session binding passes its own app here.
+   */
+  app?: string | null;
 }
 
 export function loadConfig(options: LoadOptions = {}): FeishuConfig {
@@ -199,7 +203,9 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
 
   // Which app: a flag / env pins the id itself; otherwise a *name* (project, then global) selects
   // `apps/<name>.json`; no name = the default credentials file. The app file is the lowest layer.
-  const appName = asString(projectSettings.app ?? globalSettings.app ?? projectSettings.app_name ?? globalSettings.app_name) || null;
+  const appName = options.app !== undefined
+    ? options.app
+    : asString(projectSettings.app ?? globalSettings.app ?? projectSettings.app_name ?? globalSettings.app_name) || null;
   const appFile = appName ? readAppFile(appName) : {};
   const credentials = appName ? {} : readCredentialsFile();
   const merged: RawSettings = { ...appFile, ...credentials, ...globalSettings, ...projectSettings };
@@ -228,7 +234,6 @@ export function loadConfig(options: LoadOptions = {}): FeishuConfig {
     flushIntervalMs: clamp(merged.flushIntervalMs ?? merged.flush_interval_ms, 200, 80, 2000),
     maxElementChars: clamp(merged.maxElementChars ?? merged.max_element_chars, 28_000, 1000, 30_000),
     showThinking: asBool(merged.showThinking ?? merged.show_thinking, false),
-    autoStart: asBool(merged.autoStart ?? merged.auto_start, false),
     mirrorTerminal: asBool(merged.mirrorTerminal ?? merged.mirror_terminal, true),
     mirrorAgentRuns: asBool(merged.mirrorAgentRuns ?? merged.mirror_agent_runs, false),
     language: typeof merged.language === "string" ? merged.language.trim() : "zh-CN",

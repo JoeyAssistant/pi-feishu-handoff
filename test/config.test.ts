@@ -78,3 +78,17 @@ describe("loadConfig: app selection", () => {
     expect(() => loadConfig({ cwd: project, env: process.env })).toThrow(/不是可用的应用文件/);
   });
 });
+
+describe("loadConfig: the `app` option (a session binding)", () => {
+  it("undefined follows the settings, a name selects that app, null forces the default one", async () => {
+    mkdirSync(join(home, "apps"), { recursive: true });
+    writeFileSync(join(home, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
+    writeFileSync(join(home, "apps", "ops.json"), JSON.stringify({ appId: "cli_00000000000000a2", appSecret: "o" }));
+    writeFileSync(join(home, "credentials.json"), JSON.stringify({ appId: "cli_default00000000", appSecret: "d" }));
+    settings(project, { app: "alpha" });
+    const { loadConfig } = await fresh();
+    expect(loadConfig({ cwd: project, env: process.env })).toMatchObject({ appId: "cli_00000000000000f1", app: "alpha" });
+    expect(loadConfig({ cwd: project, env: process.env, app: "ops" })).toMatchObject({ appId: "cli_00000000000000a2", app: "ops" });
+    expect(loadConfig({ cwd: project, env: process.env, app: null })).toMatchObject({ appId: "cli_default00000000", app: null });
+  });
+});

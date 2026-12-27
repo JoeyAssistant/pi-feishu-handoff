@@ -59,9 +59,9 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 **多个机器人（一个项目一个）**：每个应用一个文件放 `~/.pi/agent/feishu-handoff/apps/<名字>.json`（`{"appId":"cli_xxx","appSecret":"xxx"}`，0600）；在项目的 pi 会话里执行一次 **`/feishu <名字>`**——它把 `"feishuHandoff": {"app": "<名字>"}` 写进该目录的 `.pi/settings.json`（密钥不离开用户目录），连上，以后这个目录里启动的 pi 都用这个机器人。优先级：flag > 环境变量 > 项目设置 > 全局设置 > `apps/<名字>.json` / `credentials.json`。一个机器人同一时刻只服务一个 pi。
 
-在任意 pi 会话里：**`/feishu`**。它连上飞书，并把 `feishuHandoff.autoStart: true` 写进本项目的 `.pi/settings.json`——以后在这个目录里启动的 pi 都会自己连。在飞书给机器人发一条消息，这个人就是 Owner。完成。
+在任意 pi 会话里：**`/feishu`**。它把**这条会话**连上飞书并记住（`~/.pi/agent/feishu-handoff/bindings.json`）——以后这条会话再被打开（终端 resume 它、pi-web 恢复它）就自动重连。在飞书给机器人发一条消息，这个人就是 Owner。完成。
 
-这个项目不想连了：**`/feishu off`**（现在断开，并关掉自动连接）。关掉终端后会话还在不在，不是这个扩展的事——交给 pi-web 或起 `pi --mode rpc` 的那个宿主。
+不想连了：**`/feishu off`**（现在断开，并忘掉这条绑定）。同目录的其它会话从不受影响。关掉终端后进程还在不在，不是这个扩展的事——交给 pi-web 或起 `pi --mode rpc` 的那个宿主。
 
 ### 飞书应用配置
 
@@ -87,9 +87,9 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 | 命令 | 作用 |
 |---|---|
-| `/feishu` | 用项目配置的机器人（或默认应用）连接，并把自动连接设为本项目默认；无 Owner 时显示绑定码；已被另一个 pi 持有时拒绝并告知是谁。已连接则显示状态。 |
-| `/feishu <应用名>` | 把本项目绑定到 `~/.pi/agent/feishu-handoff/apps/` 里的某个应用（写 `app` 到 `.pi/settings.json`）并连接。 |
-| `/feishu off` | 现在断开，并关掉本项目的自动连接。 |
+| `/feishu` | 用这个目录的默认机器人（或默认应用）连接**这条会话**，并记住绑定；无 Owner 时显示绑定码；已被另一个 pi 持有时拒绝并告知是谁。已连接则显示状态。 |
+| `/feishu <应用名>` | 用该应用连接这条会话并记住，同时把它设为这个目录的默认（写 `app` 到 `.pi/settings.json`）。 |
+| `/feishu off` | 现在断开，并忘掉这条会话的绑定。 |
 | `/feishu status` | 连接、锁持有者、Owner、模型、运行、队列 |
 | `/feishu send [oc_xxx] <markdown>` | 推送内容到绑定的聊天 |
 | `/feishu reset` | 清除 Owner 绑定 |

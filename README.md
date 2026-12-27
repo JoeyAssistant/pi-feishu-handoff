@@ -61,9 +61,9 @@ Or `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID
 
 **Several bots (one per project).** Put each app in its own file under `~/.pi/agent/feishu-handoff/apps/<name>.json` (`{"appId":"cli_xxx","appSecret":"xxx"}`, 0600), then in the project's pi session run **`/feishu <name>`** once: it writes `"feishuHandoff": { "app": "<name>" }` into that directory's `.pi/settings.json` (the secret stays in your home), connects, and every later pi started there uses that bot. Precedence: flag > env > project settings > global settings > `apps/<name>.json` / `credentials.json`. One bot serves one pi at a time.
 
-In any pi session: **`/feishu`**. It connects, and writes `feishuHandoff.autoStart: true` into this project's `.pi/settings.json`, so every pi you start in this directory connects by itself from now on. Message the bot once from Feishu; that person becomes the Owner. Done.
+In any pi session: **`/feishu`**. It connects *this session* and remembers it (`~/.pi/agent/feishu-handoff/bindings.json`), so whenever this session is opened again — a terminal resuming it, pi-web restoring it — it reconnects by itself. Message the bot once from Feishu; that person becomes the Owner. Done.
 
-Want it off for this project: **`/feishu off`** (disconnects now and turns auto-connect off). Keeping the session alive after you close the terminal is not this extension's job — leave it to pi-web or to whatever launched `pi --mode rpc`.
+Want it off: **`/feishu off`** (disconnects now and forgets the binding). Other sessions in the same directory are never touched. Keeping the process alive after you close the terminal is not this extension's job — leave it to pi-web or to whatever launched `pi --mode rpc`.
 
 ### Feishu app setup
 
@@ -89,9 +89,9 @@ In the terminal:
 
 | Command | What |
 |---|---|
-| `/feishu` | Connect with the project's configured bot (or the default app) and make auto-connect the default for this project. Shows a binding code if no Owner yet; already connected: shows the status. |
-| `/feishu <app>` | Bind this project to the named app in `~/.pi/agent/feishu-handoff/apps/` (writes `app` into `.pi/settings.json`) and connect. |
-| `/feishu off` | Disconnect now and turn auto-connect off for this project. |
+| `/feishu` | Connect this session with the directory's default bot (or the default app) and remember the binding. Shows a binding code if no Owner yet; already connected: shows the status. |
+| `/feishu <app>` | Connect with that named app, remember it for this session, and make it the directory's default (writes `app` into `.pi/settings.json`). |
+| `/feishu off` | Disconnect now and forget this session's binding. |
 | `/feishu status` | Connection, lock holder, owner, model, run, queue |
 | `/feishu send [oc_xxx] <markdown>` | Push something to the bound chat |
 | `/feishu reset` | Clear the Owner binding |
