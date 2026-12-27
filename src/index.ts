@@ -740,12 +740,16 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify(`📱 飞书已经连接 (${rt.role})`, "info");
       return;
     }
-    ctx.ui.setStatus("feishu-handoff", "飞书连接中…");
+    setStatus(ctx, "飞书连接中…");
     try {
       if (appName) setProjectFeishuSetting(ctx.cwd, { app: appName });
       const result = await connect(ctx);
       if (result.startsWith("busy:")) {
-        ctx.ui.notify(`📱 这个飞书机器人已被另一个 pi 使用：${result.slice(6)}。同一个机器人同一时刻只允许一个 pi 连接——关掉它，或等它退出后再 /feishu。`, "warning");
+        // The refusal goes into the status bar too: a host (pi-web) shows that text where the
+        // person clicked, not only in a terminal notification they may never see.
+        const who = result.slice(6);
+        setStatus(ctx, `飞书被占用：${who}`);
+        ctx.ui.notify(`📱 这个飞书机器人已被另一个 pi 使用：${who}。同一个机器人同一时刻只允许一个 pi 连接——关掉它，或等它退出后再 /feishu。`, "warning");
         return;
       }
       setProjectFeishuSetting(ctx.cwd, { autoStart: true });
@@ -761,7 +765,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`📱 飞书已连接（${which}，${rt!.role}）；这个目录下的 pi 以后启动即自动连接。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
       }
     } catch (error) {
-      ctx.ui.setStatus("feishu-handoff", undefined);
+      setStatus(ctx, undefined);
       ctx.ui.notify((error as Error).message, "error");
     }
   };
@@ -899,6 +903,7 @@ export default function (pi: ExtensionAPI) {
       const outcome = await connect(ctx);
       if (outcome.startsWith("busy")) {
         dbg(`auto-connect busy role=${rt?.role ?? "rpc"} holder=${outcome.slice(6, 80)}`);
+        setStatus(ctx, `飞书被占用：${outcome.slice(6)}`);
         notify(ctx, `飞书机器人已被另一个 pi 使用（${outcome.slice(6, 60)}），本进程不连接`, "warning");
         return;
       }

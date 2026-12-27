@@ -28,7 +28,7 @@ function makePi() {
     modelRegistry: { find: () => null },
     scopedModels: [{ model: { provider: "zai-coding-cn", id: "glm-5.3" } }, { model: { provider: "zai-coding-cn", id: "glm-4.6" } }, { model: { provider: "anthropic", id: "claude-sonnet-4-5" } }],
     sessionManager: { getSessionName: () => "work", getSessionId: () => "abcdef1234", getSessionFile: () => "/tmp/project/s.jsonl" },
-    ui: { notify: (m: string) => notes.push(m), setStatus: () => {}, confirm: async () => confirmAnswer },
+    ui: { notify: (m: string) => notes.push(m), setStatus: (key: string, text?: string) => { statusLog.length = 0; statusLog.push([key, text]); }, confirm: async () => confirmAnswer },
     isIdle: () => idle,
     abort: () => {
       aborted = true;
@@ -47,6 +47,7 @@ function makePi() {
     },
   };
   let confirmAnswer = true;
+  const statusLog: Array<[string, string | undefined]> = [];
   const switchedTo: string[] = [];
   const setModelCalls: unknown[] = [];
   const notes: string[] = [];
@@ -87,6 +88,7 @@ function makePi() {
       return aborted;
     },
   };
+  (ctx as { statusLog?: typeof statusLog }).statusLog = statusLog;
   return { api, commands, tools, sent, notes, ctx, events, switchedTo, setModelCalls, compactCalls, setConfirm: (v: boolean) => { confirmAnswer = v; }, setIdle: (v: boolean) => { idle = v; }, get reloaded() { return reloaded; }, get aborted() { return aborted; } };
 }
 
@@ -216,6 +218,8 @@ async function boot(creds: { owner?: string | null; allowlist?: string[]; cardki
   if (opts.connect !== false) await pi.commands.get("feishu")!.handler("start", pi.ctx);
   return { pi, dir };
 }
+
+const lastStatus = (pi: any): string | undefined => (pi.ctx.statusLog as Array<[string, string | undefined]> | undefined)?.[0]?.[1];
 
 const msg = (o: any) => ({ messageId: "om_" + Math.random().toString(36).slice(2), chatId: "oc_HOME", chatType: "p2p", senderId: "ou_me", text: "hi", resources: [], mentions: [], mentionedBot: false, createTime: Date.now(), ...o });
 
@@ -419,6 +423,8 @@ describe("integration (real index.ts, fake transport)", () => {
       await pi.commands.get("feishu")!.handler("", pi.ctx);
       expect(fakeTransport.state).toBe("disconnected");
       expect(pi.notes.pop()).toContain("已被另一个 pi 使用");
+      // A host without a terminal (pi-web) reads the reason from the status bar, not from a stale "连接中".
+      expect(lastStatus(pi)).toContain("飞书被占用");
       expect(fs.existsSync(join(dir, "project", ".pi", "settings.json"))).toBe(false); // refused = nothing persisted
       expect(readLock("cli_0123456789abcdef")!.pid).toBe(process.pid); // the holder was not displaced
       if (holder.status === "acquired") holder.lock.release();
