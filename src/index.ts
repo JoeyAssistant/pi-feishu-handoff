@@ -93,16 +93,22 @@ export default function (pi: ExtensionAPI) {
   let rt: Runtime | null = null;
 
   // ── state persistence ────────────────────────────────────────────────────
-  const loadState = (): PersistedState => {
+  // Owner / mirror chat / binding code are Feishu per-app values (open_id and chat ids differ
+  // across apps for the same human), so each app gets its own state file. The default app keeps
+  // the legacy shared "state.json"; named apps use "state-<name>.json".
+  const stateFileFor = (app: string | null | undefined): string =>
+    app ? join(STATE_DIR, `state-${app.replace(/[^A-Za-z0-9._-]/g, "_")}.json`) : STATE_FILE;
+  const loadState = (app: string | null | undefined): PersistedState => {
     const defaults: PersistedState = { owner: null, mirrorChatId: null, bindingCode: null, bindingCodeExpiresAt: null, lastSessionFile: null };
-    if (!existsSync(STATE_FILE)) return defaults;
+    const file = stateFileFor(app);
+    if (!existsSync(file)) return defaults;
     try {
-      return { ...defaults, ...(JSON.parse(readFileSync(STATE_FILE, "utf8")) as Partial<PersistedState>) };
+      return { ...defaults, ...(JSON.parse(readFileSync(file, "utf8")) as Partial<PersistedState>) };
     } catch {
       return defaults;
     }
   };
-  const saveState = () => rt && writeJsonAtomic(STATE_FILE, rt.state);
+  const saveState = () => rt && writeJsonAtomic(stateFileFor(rt.cfg.app), rt.state);
 
   const notify = (ctx: ExtensionContext | null, message: string, level: "info" | "warning" | "error" = "info") => {
     if (ctx?.hasUI) ctx.ui.notify(`📱 ${message}`, level);
@@ -210,7 +216,7 @@ export default function (pi: ExtensionAPI) {
       stopLock: null,
       router: prev?.router ?? new RunRouter({ transport: null as unknown as LarkTransport, streamOptions: { flushIntervalMs: cfg.flushIntervalMs, maxElementChars: cfg.maxElementChars, showThinking: cfg.showThinking } }, {}),
       seen: prev?.seen ?? new SeenMessages(),
-      state: prev?.state ?? loadState(),
+      state: prev && prev.cfg.app === cfg.app ? prev.state : loadState(cfg.app),
       reactionByMessage: prev?.reactionByMessage ?? new Map(),
       role,
       cwd,
@@ -792,8 +798,10 @@ export default function (pi: ExtensionAPI) {
       const [sub, ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
       switch (sub) {
         case undefined:
-        case "start":
           return await connectFromTerminal(ctx);
+        case "start":
+          // `/feishu start <app>` and bare `/feishu <app>` both select the app.
+          return await connectFromTerminal(ctx, rest[0]);
         case "off":
         case "stop": {
           await disconnect("手动断开");

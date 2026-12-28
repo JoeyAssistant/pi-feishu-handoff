@@ -224,6 +224,27 @@ const lastStatus = (pi: any): string | undefined => (pi.ctx.statusLog as Array<[
 const msg = (o: any) => ({ messageId: "om_" + Math.random().toString(36).slice(2), chatId: "oc_HOME", chatType: "p2p", senderId: "ou_me", text: "hi", resources: [], mentions: [], mentionedBot: false, createTime: Date.now(), ...o });
 
 describe("integration (real index.ts, fake transport)", () => {
+  it("state is per-app: a named app binds its own owner and never touches the default app's state", async () => {
+    const { pi, dir } = await boot({ owner: "ou_default_owner", connect: false });
+    try {
+      const fs = await import("node:fs");
+      fs.mkdirSync(join(dir, "apps"), { recursive: true });
+      fs.writeFileSync(join(dir, "apps", "delta.json"), JSON.stringify({ appId: "cli_abcdef0123456789", appSecret: "x" }));
+      await pi.commands.get("feishu")!.handler("start delta", pi.ctx);
+      await new Promise((r) => setTimeout(r, 20));
+      // 首个 p2p 发送者自动成为该应用的 owner（open_id 是按应用的，与默认应用互不通用）
+      await inboundHandler!(msg({ text: "hello", senderId: "ou_shop_bob" }));
+      await new Promise((r) => setTimeout(r, 30));
+
+      const st = JSON.parse(fs.readFileSync(join(dir, "state-delta.json"), "utf8"));
+      expect(st.owner).toBe("ou_shop_bob");
+      expect(JSON.parse(fs.readFileSync(join(dir, "state.json"), "utf8")).owner).toBe("ou_default_owner");
+      expect(pi.sent).toContain("hello");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a Feishu message becomes a run, streams, and finalizes with status + answer", async () => {
     const { pi, dir } = await boot({ owner: "ou_me" });
     try {
