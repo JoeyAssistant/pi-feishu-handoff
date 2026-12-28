@@ -23,3 +23,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 - Known limitation carried over: a session's `/new` and `/resume` are command-context-only in rpc mode; the channel no longer offers them at all (see 0.2.0).
+
+## 2026-12-28 · state 按应用拆分 + /feishu start <应用名>
+
+- **修复：owner 按应用隔离。** 飞书的 open_id / chat_id 是按应用的（同一个人在不同应用下编号不同），此前 owner 只存一份（`state.json`），多机器人场景下第二个及以后的 bot 会把真 Owner 误判为陌生人（回复「你不是这台 pi 的 Owner」）。现在命名应用各用 `state-<应用名>.json`，默认应用沿用 `state.json`；每个应用独立完成首次绑定（Owner 未绑定时，私聊第一条消息的人自动成为 Owner）。
+- **修复：`/feishu start <应用名>` 此前丢弃应用名**（只有 `/feishu <应用名>` 生效），现在两种写法等价。
+- **修复：切换应用时不再沿用上一个应用的 owner / 镜像聊天。**
