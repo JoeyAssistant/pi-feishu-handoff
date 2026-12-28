@@ -13,7 +13,7 @@ const base = {
     { name: "read", summary: "src/index.ts", status: "done", durationMs: 8 },
     { name: "bash", summary: "npm test", status: "done", durationMs: 1240 },
   ],
-  footer: { origin: "terminal", sessionName: "pi-feishu-handoff 开发", cwd: "/Users/<user>/Workspace/repos/JoeyAssistant/pi-feishu-handoff" },
+  footer: { origin: "terminal", sessionName: "pi-feishu-handoff 开发", cwd: "~/repos/pi-feishu-handoff" },
 };
 const card = which === "final" ? buildFinalCard({ phase: "done", ...base }) : buildCard({ phase: "tool", ...base, buttons: [{ text: "⏹ 停止", type: "danger", value: { action: "stop" } }] });
 (async () => {
