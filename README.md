@@ -59,7 +59,7 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 Or `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`, or env `FEISHU_APP_ID` / `FEISHU_APP_SECRET`.
 
-**Several bots (one per project).** Put each app in its own file under `~/.pi/agent/feishu-handoff/apps/<name>.json` (`{"appId":"cli_xxx","appSecret":"xxx"}`, 0600), then in the project's pi session run **`/feishu <name>`** once: it writes `"feishuHandoff": { "app": "<name>" }` into that directory's `.pi/settings.json` (the secret stays in your home), connects, and every later pi started there uses that bot. Precedence: flag > env > project settings > global settings > `apps/<name>.json` / `credentials.json`. One bot serves one pi at a time.
+**Several bots.** Put each app in its own file under `~/.pi/agent/feishu-handoff/apps/<name>.json` (`{"appId":"cli_xxx","appSecret":"xxx"}`, 0600), then run `/feishu <name>` in the session that should use that bot. Which bot a session uses is that session's own, never its directory's.
 
 In any pi session: **`/feishu`**. It connects *this session* and remembers it (`~/.pi/agent/feishu-handoff/bindings.json`), so whenever this session is opened again — a terminal resuming it, pi-web restoring it — it reconnects by itself. Message the bot once from Feishu; that person becomes the Owner. Done.
 
