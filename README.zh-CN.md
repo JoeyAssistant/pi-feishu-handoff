@@ -4,7 +4,7 @@
 
 > 逐字流式回复 + 实时状态条（阶段 · 模型 · 耗时 · token）+ 控制按钮（停止 / 模型 / 压缩 / 队列）· 终端↔手机无缝接力 · 图片/文件双向 · run 级路由，绝不串台。
 >
-> **只做通道**：会话启动时（项目配置了就）连上飞书，会话结束就断开；不装 daemon、不管进程生死——会话活多久由宿主决定（终端、pi-web、或 launchd 起的 `pi --mode rpc`）。
+> **只做通道**：接入过的会话一启动就连上飞书，会话结束就断开；不装 daemon、不管进程生死——会话活多久由宿主决定（终端、pi-web、或 launchd 起的 `pi --mode rpc`）。
 
 ```
 ┌──────────────────────────────── Pi · 回复中 ────────────────────────────────┐
@@ -57,7 +57,7 @@ chmod 600 ~/.pi/agent/feishu-handoff/credentials.json
 
 或者 `~/.pi/agent/settings.json` → `"feishuHandoff": { "appId": "${FEISHU_APP_ID}", "appSecret": "${FEISHU_APP_SECRET}" }`，或者环境变量 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`。
 
-**多个机器人（一个项目一个）**：每个应用一个文件放 `~/.pi/agent/feishu-handoff/apps/<名字>.json`（`{"appId":"cli_xxx","appSecret":"xxx"}`，0600）；在项目的 pi 会话里执行一次 **`/feishu <名字>`**——它把 `"feishuHandoff": {"app": "<名字>"}` 写进该目录的 `.pi/settings.json`（密钥不离开用户目录），连上，以后这个目录里启动的 pi 都用这个机器人。优先级：flag > 环境变量 > 项目设置 > 全局设置 > `apps/<名字>.json` / `credentials.json`。一个机器人同一时刻只服务一个 pi。
+**多个机器人**：每个应用一个文件放 `~/.pi/agent/feishu-handoff/apps/<名字>.json`（`{"appId":"cli_xxx","appSecret":"xxx"}`，0600）；在想让哪个机器人服务的**那条会话**里执行 `/feishu <名字>`。用哪个机器人是会话自己的事，与目录无关。
 
 在任意 pi 会话里：**`/feishu`**。它把**这条会话**连上飞书并记住（`~/.pi/agent/feishu-handoff/bindings.json`）——以后这条会话再被打开（终端 resume 它、pi-web 恢复它）就自动重连。在飞书给机器人发一条消息，这个人就是 Owner。完成。
 
