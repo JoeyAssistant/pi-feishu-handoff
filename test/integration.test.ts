@@ -675,6 +675,28 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
     }
   });
 
+  it("when connecting throws (a broken app file), the reason is left in the status bar — where pi-web shows it", async () => {
+    const fs = await import("node:fs");
+    const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
+    try {
+      fs.mkdirSync(join(dir, "apps"), { recursive: true });
+      fs.writeFileSync(join(dir, "apps", "broken.json"), JSON.stringify({ appId: "cli_broken00000000" }));
+      fakeTransport.state = "disconnected"; // the fake is shared across tests: start from a known state
+      const statuses: Array<[string, string | undefined]> = [];
+      pi.ctx.ui.setStatus = (key: string, text?: string) => statuses.push([key, text]);
+      await pi.commands.get("feishu")!.handler("broken", pi.ctx);
+      expect(fakeTransport.state).toBe("disconnected"); // nothing was even attempted
+      const last = statuses.at(-1);
+      expect(last?.[0]).toBe("feishu-handoff");
+      expect(last?.[1]).toMatch(/^飞书未连上：/);
+      expect(last?.[1]).toContain("不是可用的应用文件");
+      expect(pi.notes.pop()).toContain("飞书未连上：");
+      expect(fs.existsSync(join(dir, "bindings.json"))).toBe(false); // a failed connect binds nothing
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("under a host with a liveness registry (pi-web): registers while connected, drops on disconnect; status text flows to any host with a status area", async () => {
     const registered: Array<{ name: string; isActive(): boolean }> = [];
     let dropped = 0;

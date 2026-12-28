@@ -777,8 +777,11 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`📱 飞书已连接（${which}，${rt!.role}）；${again}。会话: ${ctx.sessionManager.getSessionName() ?? ctx.sessionManager.getSessionId().slice(0, 8)}`, "info");
       }
     } catch (error) {
-      setStatus(ctx, undefined);
-      ctx.ui.notify((error as Error).message, "error");
+      // The reason stays in the status bar, not only in a terminal notification: a host (pi-web)
+      // shows that text where the person clicked, and "未连上" alone tells them nothing.
+      const reason = (error as Error).message;
+      setStatus(ctx, `飞书未连上：${reason}`);
+      ctx.ui.notify(`📱 飞书未连上：${reason}`, "error");
     }
   };
 
