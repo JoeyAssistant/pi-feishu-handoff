@@ -206,7 +206,7 @@ async function boot(creds: { owner?: string | null; allowlist?: string[]; cardki
   const dir = mkdtempSync(join(tmpdir(), "fp-"));
   process.env.PI_FEISHU_HANDOFF_HOME = dir; // config.ts / gateway.ts / inbound.ts resolve state from here
   const fs = await import("node:fs");
-  fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
+  fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));  // privacy-guard: allow
   if (opts.settings) fs.writeFileSync(join(dir, "settings.json"), JSON.stringify(opts.settings));
   if (creds.owner !== undefined) fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: creds.owner, mirrorChatId: creds.owner ? "oc_HOME" : null }));
   vi.resetModules();
@@ -229,7 +229,7 @@ describe("integration (real index.ts, fake transport)", () => {
     try {
       const fs = await import("node:fs");
       fs.mkdirSync(join(dir, "apps"), { recursive: true });
-      fs.writeFileSync(join(dir, "apps", "delta.json"), JSON.stringify({ appId: "cli_abcdef0123456789", appSecret: "x" }));
+      fs.writeFileSync(join(dir, "apps", "delta.json"), JSON.stringify({ appId: "cli_abcdef0123456789", appSecret: "x" }));  // privacy-guard: allow
       await pi.commands.get("feishu")!.handler("start delta", pi.ctx);
       await new Promise((r) => setTimeout(r, 20));
       // 首个 p2p 发送者自动成为该应用的 owner（open_id 是按应用的，与默认应用互不通用）
@@ -417,7 +417,7 @@ describe("integration (real index.ts, fake transport)", () => {
     process.env.PI_FEISHU_HANDOFF_DAEMON = "1";
     try {
       const fs = await import("node:fs");
-      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
+      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));  // privacy-guard: allow
       vi.resetModules();
       const mod = await import(`../src/index.ts`);
       const pi = makePi();
@@ -439,7 +439,7 @@ describe("integration (real index.ts, fake transport)", () => {
     const { pi, dir } = await boot({ owner: "ou_me" }, { connect: false });
     try {
       const { acquireLock, readLock } = await import("../src/gateway.js");
-      const holder = acquireLock("cli_0123456789abcdef", { role: "rpc", cwd: "/tmp/other", sessionFile: "/tmp/other/s.jsonl" });
+      const holder = acquireLock("cli_0123456789abcdef", { role: "rpc", cwd: "/tmp/other", sessionFile: "/tmp/other/s.jsonl" });  // privacy-guard: allow
       expect(holder.status).toBe("acquired");
       await pi.commands.get("feishu")!.handler("", pi.ctx);
       expect(fakeTransport.state).toBe("disconnected");
@@ -448,7 +448,7 @@ describe("integration (real index.ts, fake transport)", () => {
       expect(lastStatus(pi)).toContain("飞书被占用");
       expect(fs.existsSync(join(dir, "project", ".pi", "settings.json"))).toBe(false); // refused = nothing persisted
       expect(fs.existsSync(join(dir, "bindings.json"))).toBe(false);
-      expect(readLock("cli_0123456789abcdef")!.pid).toBe(process.pid); // the holder was not displaced
+      expect(readLock("cli_0123456789abcdef")!.pid).toBe(process.pid); // the holder was not displaced  // privacy-guard: allow
       if (holder.status === "acquired") holder.lock.release();
       // Holder gone → the same command now connects.
       await pi.commands.get("feishu")!.handler("", pi.ctx);
@@ -464,14 +464,14 @@ describe("integration (real index.ts, fake transport)", () => {
     process.env.PI_FEISHU_HANDOFF_DAEMON = "1";
     try {
       const fs = await import("node:fs");
-      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));
+      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "x" }));  // privacy-guard: allow
       fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ owner: "ou_me", mirrorChatId: "oc_HOME" }));
       vi.resetModules(); // gateway.js caches STATE_DIR at import: start fresh so the lock lands in this test's dir
       const { acquireLock, readLock, lockPath } = await import("../src/gateway.js");
-      const tui = acquireLock("cli_0123456789abcdef", { role: "tui", cwd: "/tmp" });
+      const tui = acquireLock("cli_0123456789abcdef", { role: "tui", cwd: "/tmp" });  // privacy-guard: allow
       // The "other" pi lives in another process: point the record at a live foreign pid.
-      const rec = readLock("cli_0123456789abcdef")!;
-      fs.writeFileSync(lockPath("cli_0123456789abcdef"), JSON.stringify({ ...rec, pid: process.ppid }));
+      const rec = readLock("cli_0123456789abcdef")!;  // privacy-guard: allow
+      fs.writeFileSync(lockPath("cli_0123456789abcdef"), JSON.stringify({ ...rec, pid: process.ppid }));  // privacy-guard: allow
       fakeTransport.state = "disconnected"; // the fake is shared across tests; the previous one ended connected
       vi.resetModules();
       const mod = await import(`../src/index.ts`);
@@ -482,7 +482,7 @@ describe("integration (real index.ts, fake transport)", () => {
       expect(fakeTransport.state).toBe("disconnected");
       expect(pi.notes.some((n) => n.includes("已被另一个 pi 使用"))).toBe(true);
       if (tui.status === "acquired") tui.lock.release();
-      fs.rmSync(lockPath("cli_0123456789abcdef"), { force: true });
+      fs.rmSync(lockPath("cli_0123456789abcdef"), { force: true });  // privacy-guard: allow
       // No background retry loop: a person (or the host) decides when to try again.
       await new Promise((r) => setTimeout(r, 300));
       expect(fakeTransport.state).toBe("disconnected");
@@ -548,7 +548,7 @@ describe("stale lock recovery (2026-12-25 regression)", () => {
     const dir = mkdtempSync(join(tmpdir(), "fp-lock-"));
     process.env.PI_FEISHU_HANDOFF_HOME = dir;
     try {
-      const appId = "cli_0123456789abcdef";
+      const appId = "cli_0123456789abcdef";  // privacy-guard: allow
       fs.writeFileSync(join(dir, `gateway-${appId}.json`), JSON.stringify({ appId, pid: 999_999, token: "t".repeat(32), role: "rpc", cwd: "/tmp", sessionFile: "/tmp/x.jsonl", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), connection: "connected" }));
       const r = acquireLock(appId, { role: "rpc", cwd: dir, sessionFile: "/tmp/y.jsonl" });
       expect(r.status).toBe("acquired");
@@ -668,7 +668,7 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       return { dir: d };
     })();
     try {
-      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "d" }));
+      fs.writeFileSync(join(dir, "credentials.json"), JSON.stringify({ appId: "cli_0123456789abcdef", appSecret: "d" }));  // privacy-guard: allow
       fs.mkdirSync(join(dir, "apps"), { recursive: true });
       fs.writeFileSync(join(dir, "apps", "alpha.json"), JSON.stringify({ appId: "cli_00000000000000f1", appSecret: "f" }));
       // Session A is bound to alpha; session B is not bound; the directory's default app is irrelevant.
@@ -690,7 +690,7 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       await pi.api.emit("session_start", { reason: "resume" }, pi.ctx);
       expect(fakeTransport.state).toBe("connected");
       expect(readLock("cli_00000000000000f1")).not.toBeNull();
-      expect(readLock("cli_0123456789abcdef")).toBeNull();
+      expect(readLock("cli_0123456789abcdef")).toBeNull();  // privacy-guard: allow
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -796,7 +796,7 @@ describe("channel-only handoff: card controls and /feishu persistence", () => {
       expect(JSON.parse(fs.readFileSync(join(dir, "bindings.json"), "utf8"))).toMatchObject({ "/tmp/project/s.jsonl": { app: "alpha" } });
       const { readLock } = await import("../src/gateway.js");
       expect(readLock("cli_00000000000000f1")).not.toBeNull();
-      expect(readLock("cli_0123456789abcdef")).toBeNull();
+      expect(readLock("cli_0123456789abcdef")).toBeNull();  // privacy-guard: allow
       expect(pi.notes.pop()).toContain("应用「alpha」");
 
       // An unknown name is refused before anything is written.

@@ -4,7 +4,7 @@ import { homedir } from "node:os"; import { join } from "node:path";
 import { buildFinalCard, buildCard } from "../src/render.ts";
 const c = JSON.parse(readFileSync(join(homedir(), ".pi/agent/feishu-handoff/credentials.json"),"utf8"));
 const client = new Lark.Client({ appId: c.appId, appSecret: c.appSecret, appType: Lark.AppType.SelfBuild, domain: Lark.Domain.Feishu, loggerLevel: Lark.LoggerLevel.warn });
-const chat = "oc_<chat-id>";
+const chat = process.env.FEISHU_CHAT_ID; if (!chat) throw new Error("FEISHU_CHAT_ID 未设置");
 const which = process.argv[2] ?? "final";
 const base = {
   strip: { elapsedMs: 12340, model: "zai-coding-cn/glm-5.3", tokens: { input: 1200, output: 340, cacheRead: 800 }, turns: 3, toolsCount: 5 },

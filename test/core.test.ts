@@ -66,7 +66,7 @@ describe("unwrapActionValue", () => {
 
 describe("gateway lock", () => {
   it("acquires, reads back, and refuses a second holder", () => {
-    const appId = "cli_0123456789abcdef";
+    const appId = "cli_0123456789abcdef";  // privacy-guard: allow
     const a = acquireLock(appId, { role: "tui", cwd: "/tmp/a" });
     expect(a.status).toBe("acquired");
     const b = acquireLock(appId, { role: "rpc", cwd: "/tmp/b" });
@@ -78,7 +78,7 @@ describe("gateway lock", () => {
     expect(readLock(appId)).toBeNull();
   });
   it("a live holder is never displaced; only a dead or silent holder loses the lock", () => {
-    const appId = "cli_0123456789abcdef";
+    const appId = "cli_0123456789abcdef";  // privacy-guard: allow
     const a = acquireLock(appId, { role: "tui", cwd: "/tmp/a" });
     expect(a.status).toBe("acquired");
     const b = acquireLock(appId, { role: "tui", cwd: "/tmp/b" });
@@ -101,7 +101,7 @@ describe("gateway lock", () => {
 
 describe("describeHolder", () => {
   const base = {
-    appId: "cli_0123456789abcdef",
+    appId: "cli_0123456789abcdef",  // privacy-guard: allow
     pid: 4242,
     token: "t",
     role: "tui" as const,

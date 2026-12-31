@@ -4,7 +4,7 @@ import type { InboundMessage } from "../src/transport.js";
 import type { FeishuConfig } from "../src/config.js";
 
 const config: FeishuConfig = {
-  appId: "cli_0123456789abcdef",
+  appId: "cli_0123456789abcdef",  // privacy-guard: allow
   appSecret: "s",
   domain: "feishu",
   allowlist: [],
